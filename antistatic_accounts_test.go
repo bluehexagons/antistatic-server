@@ -20,6 +20,7 @@ func TestAccountMatchmakingWaitsForDurableAssignment(t *testing.T) {
 	firstProof := strings.Repeat("X", 43)
 	secondProof := strings.Repeat("Y", 43)
 	var recovering atomic.Bool
+	var rateLimitAdmission atomic.Bool
 	var mu sync.Mutex
 	var registrations []accountAssignment
 	var redeems = make(map[string]string)
@@ -32,6 +33,11 @@ func TestAccountMatchmakingWaitsForDurableAssignment(t *testing.T) {
 		d.DisallowUnknownFields()
 		switch r.URL.Path {
 		case "/v1/relay/queue-grants/redeem":
+			if rateLimitAdmission.Swap(false) {
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			var input struct {
 				Grant           string `json:"grant"`
 				TicketID        string `json:"ticket_id"`
@@ -122,6 +128,9 @@ func TestAccountMatchmakingWaitsForDurableAssignment(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("ticket %s status = %d, want %d: %s", ticket, w.Code, status, w.Body.String())
 		}
+		if status == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "2" {
+			t.Fatalf("ticket %s did not receive the admission retry delay", ticket)
+		}
 		if status != http.StatusOK {
 			return matchmakingResponse{}
 		}
@@ -131,6 +140,8 @@ func TestAccountMatchmakingWaitsForDurableAssignment(t *testing.T) {
 	put("Insecure", accountMatchmakingQueue, firstProof, firstGrant, "", "198.51.100.11:1234", "Carbon", http.StatusForbidden)
 	put("MissingGrant", accountMatchmakingQueue, firstProof, "", "", "198.51.100.11:1234", "Carbon", http.StatusBadRequest)
 	put("MissingProof", accountMatchmakingQueue, "", firstGrant, "", "198.51.100.11:1234", "Carbon", http.StatusBadRequest)
+	rateLimitAdmission.Store(true)
+	put("First", accountMatchmakingQueue, firstProof, firstGrant, "", "198.51.100.11:1234", "Carbon", http.StatusServiceUnavailable)
 	first := put("First", accountMatchmakingQueue, firstProof, firstGrant, "", "198.51.100.11:1234", "Carbon", http.StatusOK)
 	if first.Status != "waiting" {
 		t.Fatalf("first account ticket = %s", first.Status)
@@ -183,5 +194,46 @@ func TestAccountAPIOriginConfiguration(t *testing.T) {
 	}
 	if _, err := newAccountAPI("https://example.com", "invalid"); err == nil {
 		t.Fatal("accepted an invalid relay token")
+	}
+}
+
+func TestAccountGrantRedemptionCountsTowardLongPoll(t *testing.T) {
+	redeemed := make(chan time.Time, 1)
+	db := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(1100 * time.Millisecond)
+		redeemed <- time.Now()
+		_ = json.NewEncoder(w).Encode(accountBinding{
+			ID: "qg_00000000000000000000000000000001", ExpiresAt: time.Now().Add(time.Minute),
+		})
+	}))
+	t.Cleanup(db.Close)
+
+	h := newTestLobbyHandler()
+	h.Config.Service.CompatibilityID = "antistatic-v1"
+	var err error
+	h.Accounts, err = newAccountAPI(db.URL, "test_relay_credential_for_account_db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"queue":"account-quickplay","port":45860,"client_version":"0.11.0",
+		"compatibility_id":"antistatic-v1","metadata":{"character":"Carbon"},
+		"registration_token":"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+		"queue_grant":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
+	path := "https://relay.example" + apiPrefix + "/matchmaking/First?wait=1"
+	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "198.51.100.11:1234"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	select {
+	case at := <-redeemed:
+		if elapsed := time.Since(at); elapsed >= 750*time.Millisecond {
+			t.Fatalf("relay waited %s after grant redemption consumed the poll budget", elapsed)
+		}
+	default:
+		t.Fatalf("grant redemption did not run: %d %s", w.Code, w.Body.String())
+	}
+	if w.Code != http.StatusOK || decodeMatchmakingResponse(t, w).Status != "waiting" {
+		t.Fatalf("ticket did not return waiting: %d %s", w.Code, w.Body.String())
 	}
 }

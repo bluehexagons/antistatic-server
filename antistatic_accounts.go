@@ -120,13 +120,13 @@ func (a *accountAPI) post(ctx context.Context, path string, input, output any) (
 	return resp.StatusCode, retry
 }
 
-func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token string, req matchmakingRequest) (accountBinding, int) {
+func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token string, req matchmakingRequest) (accountBinding, int, time.Duration) {
 	if h.Accounts == nil {
-		return accountBinding{}, http.StatusServiceUnavailable
+		return accountBinding{}, http.StatusServiceUnavailable, 0
 	}
 	if (token == "" && !accountGrantPattern.MatchString(req.RegistrationToken)) ||
 		(req.QueueGrant != "" && !accountGrantPattern.MatchString(req.QueueGrant)) {
-		return accountBinding{}, http.StatusBadRequest
+		return accountBinding{}, http.StatusBadRequest, 0
 	}
 	key := matchmakingTicketKey(req.CompatibilityID, req.Queue, ticketID)
 	h.Mu.RLock()
@@ -134,27 +134,30 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	exists := ticket != nil && (ticket.MatchedID != "" || ticket.waiting(time.Now(), h.Config.Timeouts.MatchmakingTicket.Duration()))
 	h.Mu.RUnlock()
 	if exists || token != "" {
-		return accountBinding{}, http.StatusOK
+		return accountBinding{}, http.StatusOK, 0
 	}
 	if req.QueueGrant == "" {
-		return accountBinding{}, http.StatusBadRequest
+		return accountBinding{}, http.StatusBadRequest, 0
 	}
 
 	// The DB sees a proof-scoped digest. A retry can recover the binding
 	// after a lost response or relay restart with the same ticket proof.
 	bindingKey := fmt.Sprintf("%x", matchmakingRegistrationOwnership(key, req.RegistrationToken))
 	var binding accountBinding
-	status, _ := h.Accounts.post(ctx, "/v1/relay/queue-grants/redeem", map[string]string{
+	status, retry := h.Accounts.post(ctx, "/v1/relay/queue-grants/redeem", map[string]string{
 		"grant": req.QueueGrant, "ticket_id": bindingKey, "queue": req.Queue,
 		"compatibility_id": req.CompatibilityID,
 	}, &binding)
 	if status == http.StatusConflict {
-		return accountBinding{}, status
+		return accountBinding{}, status, 0
+	}
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		return accountBinding{}, http.StatusServiceUnavailable, retry
 	}
 	if status != http.StatusOK || !accountBindingPattern.MatchString(binding.ID) || !time.Now().Before(binding.ExpiresAt) {
-		return accountBinding{}, http.StatusServiceUnavailable
+		return accountBinding{}, http.StatusServiceUnavailable, 0
 	}
-	return binding, http.StatusOK
+	return binding, http.StatusOK, 0
 }
 
 func newAccountPairing(host, client *MatchmakingTicket) *accountPairing {

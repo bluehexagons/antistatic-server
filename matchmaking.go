@@ -1327,11 +1327,17 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 	version := request.CompatibilityID
 
 	var binding accountBinding
+	var pollDeadline time.Time
 	if r.Method == http.MethodPut {
+		pollDeadline = time.Now().Add(parseLongPollWait(r))
 		if queue == accountMatchmakingQueue {
 			var status int
-			binding, status = h.prepareAccountTicket(r.Context(), ticket, token, request)
+			var retry time.Duration
+			binding, status, retry = h.prepareAccountTicket(r.Context(), ticket, token, request)
 			if status != http.StatusOK {
+				if retry > 0 {
+					w.Header().Set("Retry-After", strconv.FormatInt(int64(retry/time.Second), 10))
+				}
 				h.respondError(w, "Account queue admission failed", status)
 				return
 			}
@@ -1364,12 +1370,10 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		h.Mu.Unlock()
 	}
 
-	// Long-poll on PUT: if the ticket is still waiting and the client asked
-	// us to wait, block until a match appears, the deadline elapses, or the
-	// client disconnects. Use the response token so a ticket's initial PUT,
-	// which has no token in the request, can wait too.
+	// Spend only the remaining poll budget after grant redemption or match
+	// registration. Use the response token so the initial PUT can wait too.
 	if r.Method == http.MethodPut && status == http.StatusOK && resp != nil && resp.Status == "waiting" {
-		if wait := parseLongPollWait(r); wait > 0 {
+		if wait := time.Until(pollDeadline); wait > 0 {
 			resp, status = h.waitForMatchmakingResult(r.Context(), version, queue, ticket, resp.Token, wait, resp, status)
 		}
 	}
