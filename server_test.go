@@ -431,6 +431,38 @@ func TestLobbyRefreshRequiresMemberToken(t *testing.T) {
 	}
 }
 
+func TestFullLobbyOnlyRejectsNewMembers(t *testing.T) {
+	h := newTestLobbyHandler()
+	lobby := &Lobby{Key: "ABC123"}
+	h.Lobbies[lobbyStorageKey(h.Config.Service.CompatibilityID, lobby.Key)] = lobby
+	now := time.Now()
+	for i := range maxLobbyMembers {
+		if _, err := lobby.CheckIn("198.51.100.10", 30000+i, "", nil, nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The v1 client distinguishes this response from a service outage.
+	// Switching the guest to another deployment would split the lobby.
+	const target = "/0.9.5/lobby/ABC123/45860"
+	const address = "198.51.100.10:32000"
+	full := serveLobbyRequest(h, http.MethodPut, target, address)
+	if full.Code != http.StatusServiceUnavailable || strings.TrimSpace(full.Body.String()) != "Lobby full" {
+		t.Fatalf("full lobby returned %d %q", full.Code, full.Body.String())
+	}
+	token := lobby.Members[0].Token
+	refresh := serveLobbyRequestWithToken(h, http.MethodPut, target, address, token)
+	if refresh.Code != http.StatusOK || len(lobby.Members) != maxLobbyMembers {
+		t.Fatalf("refresh returned %d with %d members", refresh.Code, len(lobby.Members))
+	}
+	if leave := serveLobbyRequestWithToken(h, http.MethodDelete, target, address, token); leave.Code != http.StatusNoContent {
+		t.Fatalf("leave returned %d", leave.Code)
+	}
+	if retry := serveLobbyRequest(h, http.MethodPut, target, address); retry.Code != http.StatusOK {
+		t.Fatalf("admission after leave returned %d", retry.Code)
+	}
+}
+
 func TestRejectedLobbyRefreshDoesNotCreateLobby(t *testing.T) {
 	h := newTestLobbyHandler()
 	response := serveLobbyRequestWithToken(h, http.MethodPut, "/0.9.5/lobby/ABC123/45860", "198.51.100.10:32000", "expired-token")

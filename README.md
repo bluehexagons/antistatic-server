@@ -772,6 +772,31 @@ For automatic TLS, publish both ACME/HTTP and HTTPS and persist the certificate 
 docker run -p 80:80 -p 443:443 -v antistatic-certs:/certs antistatic-server -autocert example.com -autocert-cache /certs
 ```
 
+## Primary and fallback deployments
+
+Check `GET /health` over HTTPS on both origins and record the build versions.
+Verify a real lobby and a private matchmaking queue with two clients of the
+same build. A healthy HTTP listener can still serve the older 0.9 API.
+Test the public STUN responder separately over UDP. The managed service
+configuration below does not start it.
+
+The 0.10 client tries the official primary first. For planned maintenance,
+return HTTP 503 for unavailable registrations. Preserve the upstream status,
+headers and body on other responses. A successful HTML maintenance page
+looks like a malformed registration. Older deployments identify their
+rejection of v1 requests with HTTP 404 and `X-Antistatic-Token` in
+`Access-Control-Allow-Headers`. The v1 response `503 Lobby full` means a
+specific lobby is full and its other members can still refresh and leave.
+
+Separate processes keep independent lobbies, tickets, code leases and report
+state. Keep existing authenticated traffic on its original process while
+draining it. Do not redirect a PUT or DELETE to the other origin. A new
+client search can register there with fresh credentials. Clients using
+different processes cannot see each other's lobby keys or queues, so avoid
+partial cutovers between address families. During recovery, check both
+clients' service selection before testing a new search. A successful
+automatic switch lasts until the client restarts.
+
 ## Building
 
 The included `basaltwater.json` deploys a loopback HTTP service on an automatic
