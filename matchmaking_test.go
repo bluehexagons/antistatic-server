@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+func testPool(queue string) matchmakingPool {
+	return matchmakingPool{CompatibilityID: "0.9.5", ClientVersion: "0.9.5", Queue: queue}
+}
+
 func serveMatchmakingRequest(h *lobbyHandler, method, target, remoteAddr string, body any) *httptest.ResponseRecorder {
 	return serveMatchmakingRequestWithToken(h, method, target, remoteAddr, body, "")
 }
@@ -239,7 +243,7 @@ func TestMatchmakingClientGameReportIsAuthenticatedAndAggregated(t *testing.T) {
 		t.Fatalf("sim-desync report status/body = %d/%q, want 200/report ID", rec.Code, rec.Body.String())
 	}
 	h.Mu.RLock()
-	stats := h.Queues[matchmakingQueueKey("0.9.5", "default")]
+	stats := h.Queues[testPool("default")]
 	h.Mu.RUnlock()
 	if stats == nil || stats.Attempts != 2 || stats.Matches != 1 || stats.FailedConnections != 1 || stats.SuccessfulConnections != 1 {
 		t.Fatalf("queue stats = %#v, want attempts/match/outcomes", stats)
@@ -1092,10 +1096,9 @@ func TestMatchmakingExpiresEndpointFamiliesIndependently(t *testing.T) {
 	h := newTestLobbyHandler()
 	now := time.Unix(1000, 0)
 	timeout := h.Config.Timeouts.MatchmakingTicket.Duration()
-	version := h.Config.Service.CompatibilityID
 	checkIn := func(ip string, port int, token string, at time.Time) *matchmakingResponse {
 		t.Helper()
-		response, status := h.refreshOrCreateMatchmakingTicketLocked("TicketA", version, "0.9.5", "default", ip, port,
+		response, status := h.refreshOrCreateMatchmakingTicketLocked("TicketA", testPool("default"), ip, port,
 			matchmakingMetadata{Character: "Silicon"}, token, nil, nil, nil, "", accountBinding{}, at)
 		if status != http.StatusOK || response == nil || response.Status != "waiting" {
 			t.Fatalf("check-in returned %d, %#v", status, response)

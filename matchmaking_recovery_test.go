@@ -214,13 +214,13 @@ func TestReportTicketStorageRemainsBounded(t *testing.T) {
 		h.Tickets[matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID)] = ticket
 	}
 	for i := range 4 {
-		first, status := h.refreshOrCreateMatchmakingTicketLocked(fmt.Sprintf("First%d", i), "0.9.5", "0.9.5",
-			"default", "198.51.100.10", 45860, matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "", accountBinding{}, now)
+		first, status := h.refreshOrCreateMatchmakingTicketLocked(fmt.Sprintf("First%d", i), testPool("default"),
+			"198.51.100.10", 45860, matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "", accountBinding{}, now)
 		if status != http.StatusOK {
 			t.Fatalf("first registration returned %d", status)
 		}
-		second, status := h.refreshOrCreateMatchmakingTicketLocked(fmt.Sprintf("Second%d", i), "0.9.5", "0.9.5",
-			"default", "198.51.100.20", 45861, matchmakingMetadata{Character: "Silicon"}, "", nil, nil, nil, "", accountBinding{}, now)
+		second, status := h.refreshOrCreateMatchmakingTicketLocked(fmt.Sprintf("Second%d", i), testPool("default"),
+			"198.51.100.20", 45861, matchmakingMetadata{Character: "Silicon"}, "", nil, nil, nil, "", accountBinding{}, now)
 		if status != http.StatusOK || second.Status != "matched" {
 			t.Fatalf("second registration returned %d", status)
 		}

@@ -1,5 +1,6 @@
 {
   "client_version": "0.11.0-dev.4",
+  "peer_version": "0.11.0-dev.4/menu-input-context-3/contacts-1",
   "compatibility_id": "antistatic-v1",
   "queue": "code",
   "port": 45860,

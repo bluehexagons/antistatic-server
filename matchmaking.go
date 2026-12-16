@@ -33,6 +33,7 @@ type MatchmakingTicket struct {
 	ID                    string              `json:"id"`
 	Version               string              `json:"version"`
 	ClientVersion         string              `json:"client_version"`
+	PeerVersion           string              `json:"peer_version,omitempty"`
 	Queue                 string              `json:"queue"`
 	Endpoints             []Endpoint          `json:"endpoints"`
 	Token                 string              `json:"-"`
@@ -212,6 +213,7 @@ type matchmakingResponse struct {
 
 type matchmakingRequest struct {
 	clientIdentity
+	PeerVersion       string              `json:"peer_version,omitempty"`
 	Queue             string              `json:"queue"`
 	Port              int                 `json:"port"`
 	Metadata          matchmakingMetadata `json:"metadata"`
@@ -263,10 +265,6 @@ func gameReportEventIndex(event string) int {
 
 func matchmakingTicketKey(version, queue, ticket string) string {
 	return strings.Join([]string{version, queue, ticket}, "|")
-}
-
-func matchmakingQueueKey(version, queue string) string {
-	return strings.Join([]string{version, queue}, "|")
 }
 
 func matchmakingTagLeaseKey(version, tag string) string {
@@ -489,7 +487,7 @@ func (h *lobbyHandler) matchmakingTagLeaseCountForIPLocked(ownerIP string) int {
 
 func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket, now time.Time) *matchmakingQueueResponse {
 	h.ensureMatchmakingIndexesLocked()
-	queueKey := matchmakingQueueKey(ticket.Version, ticket.Queue)
+	queueKey := ticket.pool()
 	response := &matchmakingQueueResponse{}
 
 	for _, other := range h.Waiting[queueKey] {
@@ -628,9 +626,10 @@ func (h *lobbyHandler) refreshMatchmakingTagLeaseLocked(ticket *MatchmakingTicke
 	return status
 }
 
-func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID, version, clientVersion, queue, ip string, port int, metadata matchmakingMetadata, token string, tags *matchmakingTagPair, localIPs []string, localEndpoints []Endpoint, registrationToken string, binding accountBinding, now time.Time) (*matchmakingResponse, int) {
+func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, pool matchmakingPool, ip string, port int, metadata matchmakingMetadata, token string, tags *matchmakingTagPair, localIPs []string, localEndpoints []Endpoint, registrationToken string, binding accountBinding, now time.Time) (*matchmakingResponse, int) {
 	h.ensureMatchmakingIndexesLocked()
 	h.cleanupMatchmakingLocked(now)
+	version, queue := pool.CompatibilityID, pool.Queue
 	key := matchmakingTicketKey(version, queue, ticketID)
 	generationKey := matchmakingGenerationKey(key, tags, registrationToken)
 	if existing, ok := h.Tickets[key]; ok {
@@ -640,7 +639,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID, version,
 		if existing.MatchedID == "" && existing.Metadata != metadata {
 			return nil, http.StatusConflict
 		}
-		if existing.account.ID != "" && existing.ClientVersion != clientVersion {
+		if existing.pool() != pool {
 			return nil, http.StatusConflict
 		}
 		if existing.MatchedID != "" {
@@ -660,7 +659,6 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID, version,
 		}
 
 		existing.Endpoints = existing.endpointCheckIns.merge(existing.Endpoints, ip, port, now)
-		existing.ClientVersion = clientVersion
 		existing.LocalIPs = localIPs
 		existing.LocalEndpoints = localEndpoints
 		if existing.MatchedID == "" {
@@ -722,7 +720,8 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID, version,
 	ticket := &MatchmakingTicket{
 		ID:             ticketID,
 		Version:        version,
-		ClientVersion:  clientVersion,
+		ClientVersion:  pool.ClientVersion,
+		PeerVersion:    pool.PeerVersion,
 		Queue:          queue,
 		Token:          ticketToken,
 		TagToken:       "",
@@ -755,20 +754,20 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID, version,
 	if match != nil {
 		h.Tickets[key] = ticket
 		h.addWaitingTicketLocked(ticket)
-		h.recordMatchmakingAttemptLocked(version, queue, now)
+		h.recordMatchmakingAttemptLocked(pool, now)
 		h.registerMatchLocked(match, ticket, other)
 		return h.matchmakingPairResponseLocked(ticket, match, now), http.StatusOK
 	}
 
 	h.Tickets[key] = ticket
 	h.addWaitingTicketLocked(ticket)
-	h.recordMatchmakingAttemptLocked(version, queue, now)
+	h.recordMatchmakingAttemptLocked(pool, now)
 	return h.matchmakingTicketResponseLocked("waiting", ticket, now), http.StatusOK
 }
 
 func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now time.Time) (*Match, *MatchmakingTicket) {
 	var candidate *MatchmakingTicket
-	for _, other := range h.Waiting[matchmakingQueueKey(ticket.Version, ticket.Queue)] {
+	for _, other := range h.Waiting[ticket.pool()] {
 		if !ticketsCompatible(ticket, other, now, h.Config.Timeouts.MatchmakingTicket.Duration()) {
 			continue
 		}
@@ -856,7 +855,7 @@ func (h *lobbyHandler) matchmakingPairResponseLocked(ticket *MatchmakingTicket, 
 }
 
 func (h *lobbyHandler) recordMatchmakingQueueWaitLocked(match *Match, first, second *MatchmakingTicket) {
-	stats := h.queueStatsLocked(match.Version, match.Queue)
+	stats := h.queueStatsLocked(first.pool())
 	if stats == nil {
 		return
 	}
@@ -865,9 +864,8 @@ func (h *lobbyHandler) recordMatchmakingQueueWaitLocked(match *Match, first, sec
 	stats.AverageMatchWaitMs += (waitMs - stats.AverageMatchWaitMs) / stats.Matches
 }
 
-func (h *lobbyHandler) queueStatsLocked(version, queue string) *MatchmakingQueue {
+func (h *lobbyHandler) queueStatsLocked(queueKey matchmakingPool) *MatchmakingQueue {
 	h.ensureMatchmakingIndexesLocked()
-	queueKey := matchmakingQueueKey(version, queue)
 	if h.Queues[queueKey] == nil {
 		if len(h.Queues) >= maxMatchmakingQueues {
 			return nil
@@ -877,30 +875,30 @@ func (h *lobbyHandler) queueStatsLocked(version, queue string) *MatchmakingQueue
 	return h.Queues[queueKey]
 }
 
-func (h *lobbyHandler) recordMatchmakingAttemptLocked(version, queue string, now time.Time) {
+func (h *lobbyHandler) recordMatchmakingAttemptLocked(pool matchmakingPool, now time.Time) {
 	h.Metrics.recordMatchmakingAttempt(now)
-	if stats := h.queueStatsLocked(version, queue); stats != nil {
+	if stats := h.queueStatsLocked(pool); stats != nil {
 		stats.Attempts++
 	}
 }
 
 func (h *lobbyHandler) recordQueueCancellationLocked(ticket *MatchmakingTicket, now time.Time) {
 	h.Metrics.recordQueueCancellation(now)
-	if stats := h.queueStatsLocked(ticket.Version, ticket.Queue); stats != nil {
+	if stats := h.queueStatsLocked(ticket.pool()); stats != nil {
 		stats.Cancellations++
 	}
 }
 
 func (h *lobbyHandler) recordQueueExpirationLocked(ticket *MatchmakingTicket, now time.Time) {
 	h.Metrics.recordQueueExpiration(now)
-	if stats := h.queueStatsLocked(ticket.Version, ticket.Queue); stats != nil {
+	if stats := h.queueStatsLocked(ticket.pool()); stats != nil {
 		stats.Expirations++
 	}
 }
 
 func (h *lobbyHandler) recordMatchmakingOutcomeLocked(ticket *MatchmakingTicket, event string, now time.Time) {
 	h.Metrics.recordMatchmakingOutcome(now, event)
-	if stats := h.queueStatsLocked(ticket.Version, ticket.Queue); stats != nil {
+	if stats := h.queueStatsLocked(ticket.pool()); stats != nil {
 		switch event {
 		case "match_connected":
 			stats.SuccessfulConnections++
@@ -1076,10 +1074,10 @@ func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, 
 
 func (h *lobbyHandler) ensureMatchmakingIndexesLocked() {
 	if h.Waiting == nil {
-		h.Waiting = make(map[string]map[string]*MatchmakingTicket)
+		h.Waiting = make(map[matchmakingPool]map[string]*MatchmakingTicket)
 	}
 	if h.Queues == nil {
-		h.Queues = make(map[string]*MatchmakingQueue)
+		h.Queues = make(map[matchmakingPool]*MatchmakingQueue)
 	}
 	if h.TagLeases == nil {
 		h.TagLeases = make(map[string]*MatchmakingTagLease)
@@ -1093,7 +1091,7 @@ func (h *lobbyHandler) addWaitingTicketLocked(ticket *MatchmakingTicket) {
 	if ticket.MatchedID != "" {
 		return
 	}
-	queueKey := matchmakingQueueKey(ticket.Version, ticket.Queue)
+	queueKey := ticket.pool()
 	if h.Waiting[queueKey] == nil {
 		h.Waiting[queueKey] = make(map[string]*MatchmakingTicket)
 	}
@@ -1101,7 +1099,7 @@ func (h *lobbyHandler) addWaitingTicketLocked(ticket *MatchmakingTicket) {
 }
 
 func (h *lobbyHandler) removeWaitingTicketLocked(ticket *MatchmakingTicket) {
-	queueKey := matchmakingQueueKey(ticket.Version, ticket.Queue)
+	queueKey := ticket.pool()
 	waiting := h.Waiting[queueKey]
 	if waiting == nil {
 		return
@@ -1311,7 +1309,7 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if r.Method == http.MethodPut {
-		if !validatePeerPort(request.Port) || !validateMatchmakingCharacter(request.Metadata.Character) {
+		if !validatePeerPort(request.Port) || !validateMatchmakingCharacter(request.Metadata.Character) || !validPeerVersion.MatchString(request.PeerVersion) {
 			h.respondError(w, "Invalid matchmaking request", http.StatusBadRequest)
 			return
 		}
@@ -1354,7 +1352,8 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 
 	switch r.Method {
 	case http.MethodPut:
-		resp, status = h.refreshOrCreateMatchmakingTicketLocked(ticket, version, request.ClientVersion, queue, ip, request.Port, request.Metadata, token, tags, request.LocalIPs, request.LocalEndpoints, request.RegistrationToken, binding, now)
+		pool := matchmakingPool{version, request.ClientVersion, request.PeerVersion, queue}
+		resp, status = h.refreshOrCreateMatchmakingTicketLocked(ticket, pool, ip, request.Port, request.Metadata, token, tags, request.LocalIPs, request.LocalEndpoints, request.RegistrationToken, binding, now)
 	case http.MethodDelete:
 		resp, status = h.cancelMatchmakingLocked(version, queue, ticket, token, tags, request.RegistrationToken, now)
 	default:

@@ -40,6 +40,13 @@ The HTTP surface is fixed at `/api/v1`. Every request body includes
 admission. Ownership tokens use `Authorization: Bearer …`; no custom ownership
 or match-code headers are part of the API.
 
+Send the exact game handshake string as `peer_version` on every matchmaking
+PUT. The server partitions queues by both `client_version` and `peer_version`.
+Omitted or empty revisions form a separate pool for each client version.
+Changing either version on a ticket returns 409. Cancellation, reports and
+code ownership use the existing ticket and lease credentials. Deploy the
+updated server first. Older strict decoders reject the new field.
+
 For Match by Code, persist a random 256-bit `match_code.self_tag_token` before
 the initial PUT. An unleased tag adopts that secret. Retrying the same ticket
 and tag pair with the secret recovers the original response if it was lost;

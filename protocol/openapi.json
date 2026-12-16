@@ -339,6 +339,7 @@
             "type": "object",
             "required": ["queue", "port", "metadata"],
             "properties": {
+              "peer_version": { "type": "string", "pattern": "^[A-Za-z0-9_./-]{0,128}$", "description": "Exact game handshake version. Reuse on every PUT. Matching requires equal client_version and peer_version. An omitted or empty revision can only match another unversioned ticket of the same client_version." },
               "queue": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
               "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
               "metadata": { "$ref": "#/components/schemas/AntistaticMatchmakingMetadata" },

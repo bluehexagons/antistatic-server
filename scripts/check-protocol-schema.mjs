@@ -136,6 +136,7 @@ const fixtureCases = [
   ['MatchmakingCancelRequest', 'valid/matchmaking-registration-cancel-request.json', true],
   ['MatchmakingRequest', 'invalid/matchmaking-request-extra-metadata.json', false],
   ['MatchmakingRequest', 'invalid/matchmaking-request-bad-match-code.json', false],
+  ['MatchmakingRequest', 'invalid/matchmaking-request-bad-peer-version.json', false],
   ['MatchmakingCancelRequest', 'valid/matchmaking-cancel-request.json', true],
   ['MatchmakingCancelRequest', 'invalid/matchmaking-cancel-request-extra-fields.json', false],
   ['MatchmakingOutcomeRequest', 'valid/matchmaking-outcome-request.json', true],

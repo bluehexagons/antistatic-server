@@ -78,6 +78,7 @@ export type MatchCodeClaim = {
 export type MatchmakingRegistrationToken = string;
 
 export type MatchmakingRequest = ClientIdentity & {
+  peer_version?: string;
   queue: string;
   port: number;
   metadata: AntistaticMatchmakingMetadata;

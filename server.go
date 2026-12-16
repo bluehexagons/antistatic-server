@@ -306,9 +306,9 @@ type lobbyHandler struct {
 	Lobbies             map[string]*Lobby
 	lastLobbySweep      time.Time
 	Tickets             map[string]*MatchmakingTicket
-	Waiting             map[string]map[string]*MatchmakingTicket
+	Waiting             map[matchmakingPool]map[string]*MatchmakingTicket
 	Matches             map[string]*Match
-	Queues              map[string]*MatchmakingQueue
+	Queues              map[matchmakingPool]*MatchmakingQueue
 	TagLeases           map[string]*MatchmakingTagLease
 	Generations         map[[32]byte]*matchmakingGeneration
 	Metrics             serverMetrics
@@ -507,9 +507,9 @@ var handler = &lobbyHandler{
 	Config:    DefaultConfig(),
 	Lobbies:   map[string]*Lobby{},
 	Tickets:   map[string]*MatchmakingTicket{},
-	Waiting:   map[string]map[string]*MatchmakingTicket{},
+	Waiting:   map[matchmakingPool]map[string]*MatchmakingTicket{},
 	Matches:   map[string]*Match{},
-	Queues:    map[string]*MatchmakingQueue{},
+	Queues:    map[matchmakingPool]*MatchmakingQueue{},
 	TagLeases: map[string]*MatchmakingTagLease{},
 }
 

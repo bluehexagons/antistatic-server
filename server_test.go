@@ -18,9 +18,9 @@ func newTestLobbyHandler() *lobbyHandler {
 		Config:    config,
 		Lobbies:   map[string]*Lobby{},
 		Tickets:   map[string]*MatchmakingTicket{},
-		Waiting:   map[string]map[string]*MatchmakingTicket{},
+		Waiting:   map[matchmakingPool]map[string]*MatchmakingTicket{},
 		Matches:   map[string]*Match{},
-		Queues:    map[string]*MatchmakingQueue{},
+		Queues:    map[matchmakingPool]*MatchmakingQueue{},
 		TagLeases: map[string]*MatchmakingTagLease{},
 	}
 }

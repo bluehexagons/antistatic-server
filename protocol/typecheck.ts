@@ -9,6 +9,7 @@ import type {
 
 const matchmaking_request = {
   client_version: '0.11.0',
+  peer_version: '0.11.0/menu-input-context-3/contacts-1',
   compatibility_id: 'antistatic-v1',
   queue: 'default',
   registration_token: 'client-generated-ordinary-proof',

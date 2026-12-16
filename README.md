@@ -532,6 +532,7 @@ family keeps checking in. A returning family can use the same member token.
 ```json
 {
   "client_version": "0.10.8",
+  "peer_version": "0.10.8/menu-input-context-3/contacts-1",
   "compatibility_id": "antistatic-v1",
   "queue": "default",
   "port": 45860,
@@ -542,6 +543,14 @@ family keeps checking in. A returning family can use the same member token.
   "local_endpoints": [{ "ip": "192.168.1.20", "port": 45860 }]
 }
 ```
+
+Send the exact peer handshake version on every PUT, including recovery and
+long polls. Tickets match only within the same service ID, queue, client
+version and peer version. An omitted or empty `peer_version` can match only
+another unversioned ticket of the same client version. Changing either version
+on an existing ticket returns 409. Friendly code ownership stays with the
+lease holder across upgrades. Deploy this server before enabling the field
+in clients because older servers reject unknown request fields.
 
 `metadata` is the small game-specific part of the matchmaking contract. The
 bundled Antistatic profile currently requires one bounded `character` string;
@@ -581,7 +590,7 @@ when a deployment configures a lease shorter than the waiting-ticket lifetime.
 ### Matchmaking Queue Measurements
 
 Waiting, matched, and canceled matchmaking responses include aggregate `queue`
-measurements for the same compatibility identity and queue:
+measurements for the same compatibility identity, queue, client version and peer version:
 
 ```json
 {
