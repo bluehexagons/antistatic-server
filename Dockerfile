@@ -6,15 +6,21 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o antistatic-server .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o antistatic-server .
 
 FROM alpine:3.24.4
 
 RUN apk --no-cache add ca-certificates
+RUN addgroup -S antistatic && adduser -S -G antistatic antistatic && mkdir -p /certs /app/certs && chown antistatic:antistatic /certs /app/certs
 
 WORKDIR /app
 
 COPY --from=builder /app/antistatic-server .
+RUN apk --no-cache add --virtual .capability-tools libcap-setcap \
+    && setcap cap_net_bind_service=ep ./antistatic-server \
+    && apk del .capability-tools
+
+USER antistatic
 
 EXPOSE 80 443
 EXPOSE 3478/udp
