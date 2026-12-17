@@ -7,3 +7,5 @@ cert.key
 local-artifacts
 node_modules
 *.tgz
+
+antistatic-server
