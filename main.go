@@ -189,6 +189,10 @@ func main() {
 		slog.Error("Invalid trusted proxy CIDRs", "error", err)
 		os.Exit(2)
 	}
+	if trustProxy && len(trustedProxyRanges) == 0 {
+		slog.Error("-trust-proxy requires -trusted-proxy-cidrs")
+		os.Exit(2)
+	}
 	gameConfig, err := LoadConfig(configPath)
 	if err != nil {
 		slog.Error("Invalid game configuration", "error", err)
@@ -222,7 +226,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var wg sync.WaitGroup
 	mux := http.NewServeMux()
 	mux.Handle("/", applicationHandler)
 
@@ -250,138 +253,133 @@ func main() {
 		),
 	)
 
-	var servers []*http.Server
-
-	if autocertDomain != "" {
-		acmeTlsPort := tlsPort
-		if acmeTlsPort <= 0 {
-			acmeTlsPort = 443
-		}
-		addr := listenAddress("", acmeTlsPort)
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			slog.Error("Failed to listen for autocert", "error", err)
-		} else {
-			slog.Info("HTTPS autocert listening", "addr", addr, "domain", autocertDomain, "cache", autocertCacheDir)
-			tlsConfig := mgr.TLSConfig()
-			tlsConfig.MinVersion = tls.VersionTLS12
-			tlsLn := tls.NewListener(ln, tlsConfig)
-			srv := &http.Server{
-				Handler:           httpHandler,
-				ReadTimeout:       readTimeout,
-				WriteTimeout:      writeTimeout,
-				IdleTimeout:       idleTimeout,
-				ReadHeaderTimeout: 5 * time.Second,
-			}
-			servers = append(servers, srv)
-			wg.Go(func() {
-				err := srv.Serve(tlsLn)
-				if err != nil && err != http.ErrServerClosed {
-					slog.Error("HTTPS autocert error", "error", err)
-				}
-			})
-		}
-	}
-
-	if autocertDomain != "" && noHTTP {
-		slog.Info("ACME challenge HTTP server listening", "port", 80, "domain", autocertDomain)
-		acmeSrv := &http.Server{
-			Addr:              listenAddress("", 80),
-			Handler:           mgr.HTTPHandler(nil),
-			ReadTimeout:       readTimeout,
-			WriteTimeout:      writeTimeout,
-			IdleTimeout:       idleTimeout,
-			ReadHeaderTimeout: 5 * time.Second,
-		}
-		servers = append(servers, acmeSrv)
-		wg.Go(func() {
-			err := acmeSrv.ListenAndServe()
-			if err != nil && err != http.ErrServerClosed {
-				slog.Error("ACME HTTP server error", "error", err)
-			}
-		})
-	}
-
-	if !noHTTP {
-		slog.Info("HTTP listening", "host", host, "port", port)
-		srv := &http.Server{
-			Addr:              listenAddress(host, port),
-			Handler:           httpHandler,
-			ReadTimeout:       readTimeout,
-			WriteTimeout:      writeTimeout,
-			IdleTimeout:       idleTimeout,
-			ReadHeaderTimeout: 5 * time.Second,
-		}
-		servers = append(servers, srv)
-		wg.Go(func() {
-			err := srv.ListenAndServe()
-			if err != nil && err != http.ErrServerClosed {
-				slog.Error("HTTP error", "error", err)
-			}
-		})
-	}
-
-	if useTLS {
-		slog.Info("TLS listening", "host", tlsHost, "port", tlsPort, "cert", tlsCert, "key", tlsKey)
-		tlsConfig := &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		}
-		srv := &http.Server{
-			Addr:              listenAddress(tlsHost, tlsPort),
-			Handler:           httpHandler,
-			ReadTimeout:       readTimeout,
-			WriteTimeout:      writeTimeout,
-			IdleTimeout:       idleTimeout,
-			ReadHeaderTimeout: 5 * time.Second,
-			TLSConfig:         tlsConfig,
-		}
-		servers = append(servers, srv)
-		wg.Go(func() {
-			err := srv.ListenAndServeTLS(tlsCert, tlsKey)
-			if err != nil && err != http.ErrServerClosed {
-				slog.Error("TLS error", "error", err)
-			}
-		})
-	}
-
 	handler.Maintain()
-
-	var stun *stunServer
-	if stunPort > 0 && stunPort <= 65535 {
-		s, err := startStunServer(stunHost, stunPort)
-		if err != nil {
-			slog.Error("Failed to start STUN responder", "error", err, "host", stunHost, "port", stunPort)
-		} else {
-			stun = s
-			slog.Info("STUN responder listening", "addr", stun.localAddr().String())
-		}
-	}
-
-	<-ctx.Done()
-	slog.Info("Shutdown signal received, starting graceful shutdown...")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-
-	var shutdownWg sync.WaitGroup
-	for _, srv := range servers {
-		shutdownWg.Go(func() {
-			if err := srv.Shutdown(shutdownCtx); err != nil {
-				slog.Error("Server shutdown error", "error", err)
-			}
-		})
-	}
-	shutdownWg.Wait()
-
-	if stun != nil {
-		stun.Close(shutdownCtx)
-	}
-
+	err = serve(ctx, httpHandler, mgr)
 	handler.Stop()
 	applicationHandler.Close()
 	if config.Store != nil {
 		config.Store.Close()
 	}
-	wg.Wait()
+	if err != nil {
+		slog.Error("Server failed", "error", err)
+		os.Exit(1)
+	}
 	slog.Info("Server stopped gracefully")
+}
+
+// Bind every configured socket before serving /health. In particular, an
+// old deployment may still own the UDP port while the new HTTP port is free.
+func serve(ctx context.Context, httpHandler http.Handler, mgr *autocert.Manager) error {
+	type endpoint struct {
+		name     string
+		server   *http.Server
+		listener net.Listener
+	}
+	var endpoints []endpoint
+	bind := func(name, addr string, h http.Handler, config *tls.Config) error {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("%s listen: %w", name, err)
+		}
+		srv := &http.Server{
+			Addr:              addr,
+			Handler:           h,
+			ReadTimeout:       readTimeout,
+			WriteTimeout:      writeTimeout,
+			IdleTimeout:       idleTimeout,
+			ReadHeaderTimeout: 5 * time.Second,
+			TLSConfig:         config,
+		}
+		endpoints = append(endpoints, endpoint{name, srv, ln})
+		return nil
+	}
+	defer func() {
+		for _, ep := range endpoints {
+			_ = ep.listener.Close()
+		}
+	}()
+
+	if mgr != nil {
+		acmePort := tlsPort
+		if acmePort == 0 {
+			acmePort = 443
+		}
+		config := mgr.TLSConfig()
+		config.MinVersion = tls.VersionTLS12
+		if err := bind("HTTPS autocert", listenAddress("", acmePort), httpHandler, config); err != nil {
+			return err
+		}
+		if noHTTP {
+			if err := bind("ACME challenge HTTP", ":80", mgr.HTTPHandler(nil), nil); err != nil {
+				return err
+			}
+		}
+	}
+	if !noHTTP {
+		if err := bind("HTTP", listenAddress(host, port), httpHandler, nil); err != nil {
+			return err
+		}
+	}
+	if useTLS {
+		cert, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
+		if err != nil {
+			return fmt.Errorf("load TLS key pair: %w", err)
+		}
+		config := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+		if err := bind("TLS", listenAddress(tlsHost, tlsPort), httpHandler, config); err != nil {
+			return err
+		}
+	}
+
+	var stun *stunServer
+	if stunPort > 0 {
+		var err error
+		stun, err = startStunServer(stunHost, stunPort)
+		if err != nil {
+			return fmt.Errorf("STUN listen: %w", err)
+		}
+		slog.Info("STUN responder listening", "addr", stun.localAddr().String())
+	} else if len(endpoints) == 0 {
+		return fmt.Errorf("no listeners enabled")
+	}
+
+	// A listener that fails after startup must also stop the service so the
+	// supervisor can recover it. Allow every goroutine to report during shutdown.
+	failures := make(chan error, len(endpoints))
+	var wg sync.WaitGroup
+	for _, ep := range endpoints {
+		slog.Info(ep.name+" listening", "addr", ep.listener.Addr().String())
+		wg.Go(func() {
+			var err error
+			if ep.server.TLSConfig != nil {
+				err = ep.server.ServeTLS(ep.listener, "", "")
+			} else {
+				err = ep.server.Serve(ep.listener)
+			}
+			if err != nil && err != http.ErrServerClosed {
+				failures <- fmt.Errorf("%s: %w", ep.name, err)
+			}
+		})
+	}
+
+	var failure error
+	select {
+	case failure = <-failures:
+	case <-ctx.Done():
+		slog.Info("Shutdown signal received, starting graceful shutdown...")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	for _, ep := range endpoints {
+		wg.Go(func() {
+			if err := ep.server.Shutdown(shutdownCtx); err != nil {
+				slog.Error("Server shutdown error", "error", err)
+				_ = ep.server.Close()
+			}
+		})
+	}
+	stun.Close(shutdownCtx)
+	wg.Wait()
+	return failure
 }

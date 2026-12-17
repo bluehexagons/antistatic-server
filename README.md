@@ -192,7 +192,11 @@ attack surface as the existing HTTP listener.
 
 ### Reverse proxy setup
 
-`-trust-proxy` is still opt-in. When enabled, forwarded headers are only honored if the immediate TCP peer is in `-trusted-proxy-cidrs`. Requests from a trusted proxy must contain one unambiguous, valid `X-Forwarded-For` or `X-Real-IP` client address; missing or multi-hop values are rejected rather than grouped under the proxy address.
+`-trust-proxy` requires a nonempty `-trusted-proxy-cidrs` list at startup.
+The server honors forwarded headers only when the immediate TCP peer is in
+that list. Requests from a trusted proxy must contain one unambiguous, valid
+`X-Forwarded-For` or `X-Real-IP` client address. Missing or multi-hop values
+are rejected to avoid grouping unrelated clients under the proxy address.
 
 Direct loopback `GET /health` probes may omit both forwarding headers, allowing
 local service monitors to check readiness. These probes remain rate limited.
@@ -755,10 +759,11 @@ request bodies, and report contents.
 The image runs as the `antistatic` user. The server binary can bind the
 default HTTP and HTTPS ports through its port-binding capability.
 
-Build and run with Docker:
+Build and run with Docker. Supply the source revision so `/health` can
+identify the running image even though the build context excludes Git.
 
 ```bash
-docker build -t antistatic-server .
+docker build --build-arg BUILD_VERSION="$(git rev-parse HEAD)" -t antistatic-server .
 docker run -p 80:80 -p 443:443 antistatic-server
 ```
 
@@ -790,11 +795,48 @@ docker run -p 80:80 -p 443:443 -v antistatic-certs:/certs antistatic-server -aut
 
 ## Primary and fallback deployments
 
-Check `GET /health` over HTTPS on both origins and record the build versions.
-Verify a real lobby and a private matchmaking queue with two clients of the
-same build. A healthy HTTP listener can still serve the older 0.9 API.
-Test the public STUN responder separately over UDP. The managed service
-configuration below does not start it.
+### Switch mm0 to 0.10
+
+Use [the main deployment manifest](basaltwater.json) for
+`mm0.antistaticgame.com`. It runs the built-in `antistatic-v1` profile on
+loopback, trusts the local proxy, and owns the public STUN socket on UDP 3478.
+The hostname `stun.antistaticgame.com` needs DNS-only A/AAAA records pointing
+to that host. Allow UDP 3478 in the provider firewall as well as on the host.
+
+1. Record the current deployments, routes and report directories. Keep a
+   backup of each data directory. Stage the new binary on a private HTTP
+   port with `-stun-port 0` while the old process owns UDP 3478. Follow the
+   [proxy setup](#reverse-proxy-setup) and verify `/health` and `/events`.
+2. Give the STUN socket to **one** deployment. A separate beta service on
+   this host must use `-stun-port 0` and omit `public_udp`. Keep its existing
+   HTTP-only deployment pinned (for example, at `bd3cd0a`) until it has a
+   separate configuration.
+   To replace the old primary, drain registrations, stop the 0.9 service
+   and replace its manifest with main on the same deployment. Remove any
+   separate legacy UDP declaration before activating the new owner.
+   A failed bind prevents startup. Check service logs before opening traffic.
+3. Route both IP families to the new primary. Verify the expected build in
+   `https://mm0.antistaticgame.com/health` and exercise the public UDP
+   responder from another network. Restart clients that switched to beta.
+   With two matching 0.10 clients using default settings, test lobby
+   registration and removal, Quick Play, Match by Code, Results and rematch.
+   Confirm that a legacy lobby request returns 404.
+4. If validation fails, pause new registrations and restore a known working
+   **0.10** deployment. Verify UDP ownership again, especially when restoring
+   an older HTTP-only build. Restarting clears lobbies, tickets and code leases.
+
+### Self-hosting for v0.9.125
+
+The switch ends official 0.9 matchmaking and lobby service. To run a private
+server for that game version, use the
+[`release/antistatic-0.9.125` branch](https://github.com/bluehexagons/antistatic-server/tree/release/antistatic-0.9.125)
+and its build and TLS instructions. Use your own hostname and set
+`ANTISTATIC_SERVER_URL` to the same HTTPS origin on both clients before
+launching the game. If using that branch's deployment manifest, replace
+the STUN hostname with your own or disable its listener and remove
+`public_udp` when another process already handles discovery.
+
+### Maintenance and fallback
 
 The 0.10 client tries the official primary first. For planned maintenance,
 return HTTP 503 for unavailable registrations. Preserve the upstream status,
@@ -815,12 +857,9 @@ automatic switch lasts until the client restarts.
 
 ## Building
 
-The included `basaltwater.json` deploys a loopback HTTP service on an automatic
-port, checks `/health`, and persists reports in the managed service data directory.
-Its STUN listener is disabled so it can share the responder from the
-`release/antistatic-0.9.125` maintenance branch on the same host. That branch
-preserves the released client's older protocol and publishes separate v0.9.x
-server releases.
+The included `basaltwater.json` selects an automatic HTTP port, checks
+`/health`, and persists reports in the managed service data directory.
+Review [STUN ownership](#switch-mm0-to-010) before deploying another instance.
 
 Requires Go 1.27.5 or later, including the December 2026 security fixes.
 
