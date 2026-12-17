@@ -748,6 +748,9 @@ request bodies, and report contents.
 
 ## Docker
 
+The image runs as the `antistatic` user. The server binary can bind the
+default HTTP and HTTPS ports through its port-binding capability.
+
 Build and run with Docker:
 
 ```bash

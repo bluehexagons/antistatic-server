@@ -16,6 +16,9 @@ RUN addgroup -S antistatic && adduser -S -G antistatic antistatic && mkdir -p /d
 WORKDIR /app
 
 COPY --from=builder /app/antistatic-server .
+RUN apk --no-cache add --virtual .capability-tools libcap-setcap \
+    && setcap cap_net_bind_service=ep ./antistatic-server \
+    && apk del .capability-tools
 
 USER antistatic
 VOLUME ["/data"]
