@@ -185,11 +185,24 @@ func TestReportStoreBoundsRecordCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != maxStoreRecords {
-		t.Fatalf("record count = %d, want capped %d", len(records), maxStoreRecords)
+	wantCount := maxStoreRecords - storeTrimBatchSize + 1
+	if len(records) != wantCount {
+		t.Fatalf("record count = %d, want batch-trimmed %d", len(records), wantCount)
 	}
-	if records[0].EventID == "random-event-000000" || records[len(records)-1].EventID != "random-event-newest" {
-		t.Fatalf("record cap did not retain latest records: first=%q last=%q", records[0].EventID, records[len(records)-1].EventID)
+	wantFirst := fmt.Sprintf("random-event-%06d", storeTrimBatchSize)
+	if records[0].EventID != wantFirst || records[len(records)-1].EventID != "random-event-newest" {
+		t.Fatalf("record cap did not retain latest records: first=%q (want %q) last=%q", records[0].EventID, wantFirst, records[len(records)-1].EventID)
+	}
+	// A subsequent append below maxStoreRecords must not trigger another rewrite/trim.
+	if _, _, err := store.appendCrash(validCrashRequest("random-event-newest-2")); err != nil {
+		t.Fatal(err)
+	}
+	records, err = store.crashes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != wantCount+1 || records[0].EventID != wantFirst || records[len(records)-1].EventID != "random-event-newest-2" {
+		t.Fatalf("subsequent append unexpectedly trimmed: len=%d first=%q last=%q", len(records), records[0].EventID, records[len(records)-1].EventID)
 	}
 }
 

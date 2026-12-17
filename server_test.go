@@ -159,6 +159,37 @@ func TestHealthActivityAggregatesAndSuppressesSmallBuckets(t *testing.T) {
 	}
 }
 
+func TestActivityIndexCoversFullWindowWithoutHourlyCollisions(t *testing.T) {
+	h := newTestLobbyHandler()
+	base := time.Date(2026, time.July, 15, 0, 0, 0, 0, time.UTC)
+	seen := make(map[int]time.Time, activityBucketCount)
+	for i := range activityBucketCount {
+		ts := base.Add(time.Duration(i) * activityBucketDuration)
+		idx := h.Metrics.activityIndex(ts)
+		if idx < 0 || idx >= activityBucketCount {
+			t.Fatalf("activityIndex(%v) = %d, out of range [0, %d)", ts, idx, activityBucketCount)
+		}
+		if prev, exists := seen[idx]; exists {
+			t.Fatalf("activityIndex collision at %d between %v and %v", idx, prev, ts)
+		}
+		seen[idx] = ts
+	}
+
+	now := base.Add(23*time.Hour + 30*time.Minute)
+	for hour := range activityHourCount {
+		ts := base.Add(time.Duration(hour) * time.Hour)
+		for range activityPrivacyThreshold {
+			h.Metrics.recordMatchmakingAttempt(ts)
+		}
+	}
+	activity := h.Metrics.snapshotActivity(now)
+	for hour := range activityHourCount {
+		if activity.Hours[hour].Attempts != activityPrivacyThreshold {
+			t.Fatalf("hour %d attempts = %d, want %d", hour, activity.Hours[hour].Attempts, activityPrivacyThreshold)
+		}
+	}
+}
+
 func TestVersionedLobbyCheckInIgnoresQueryString(t *testing.T) {
 	h := newTestLobbyHandler()
 	rec := serveLobbyRequest(h, http.MethodPut, "/0.9.5/lobby/ABC123/45860?debug=1", "198.51.100.10:32000")

@@ -1621,3 +1621,122 @@ func TestExpiredTagLeaseCleansWaitingSearchButRetainsMatchedTicket(t *testing.T)
 		})
 	}
 }
+
+func TestMatchmakingHotPathSkipsGlobalSweepAndExpiresInline(t *testing.T) {
+	h := newTestLobbyHandler()
+	base := time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC)
+	ticketTimeout := h.Config.Timeouts.MatchmakingTicket.Duration()
+
+	// Seed an unrelated expired ticket in another queue.
+	h.Mu.Lock()
+	_, status := h.refreshOrCreateMatchmakingTicketLocked("Stale", testPool("other"), "198.51.100.1", 45860, matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "stale-proof", accountBinding{}, base)
+	if status != http.StatusOK {
+		h.Mu.Unlock()
+		t.Fatalf("seed stale status = %d", status)
+	}
+	later := base.Add(ticketTimeout + time.Second)
+
+	// Hot-path PUT in a different queue must not trigger a full sweep.
+	active, status := h.refreshOrCreateMatchmakingTicketLocked("Fresh", testPool("default"), "198.51.100.2", 45860, matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "fresh-proof", accountBinding{}, later)
+	if status != http.StatusOK {
+		h.Mu.Unlock()
+		t.Fatalf("fresh PUT status = %d", status)
+	}
+	if !h.lastMatchmakingSweep.IsZero() || !h.lastTagLeaseSweep.IsZero() || !h.lastGenerationSweep.IsZero() {
+		h.Mu.Unlock()
+		t.Fatalf("hot-path PUT triggered full sweep: mm=%v lease=%v gen=%v", h.lastMatchmakingSweep, h.lastTagLeaseSweep, h.lastGenerationSweep)
+	}
+	staleKey := matchmakingTicketKey("0.9.5", "other", "Stale")
+	if h.Tickets[staleKey] == nil {
+		h.Mu.Unlock()
+		t.Fatal("unrelated stale ticket was swept synchronously on hot path")
+	}
+
+	// Touching the stale ticket directly expires it inline without a global sweep.
+	if _, status := h.refreshOrCreateMatchmakingTicketLocked("Stale", testPool("other"), "198.51.100.1", 45860, matchmakingMetadata{Character: "Carbon"}, "wrong-or-old", nil, nil, nil, "", accountBinding{}, later); status != http.StatusNotFound {
+		h.Mu.Unlock()
+		t.Fatalf("stale ticket refresh status = %d, want %d", status, http.StatusNotFound)
+	}
+	if h.Tickets[staleKey] != nil {
+		h.Mu.Unlock()
+		t.Fatal("stale ticket was not expired inline")
+	}
+	if !h.lastMatchmakingSweep.IsZero() {
+		h.Mu.Unlock()
+		t.Fatal("inline ticket expiry triggered full sweep")
+	}
+
+	// Hot-path DELETE must not sweep all generations either.
+	if _, status := h.cancelMatchmakingLocked("0.9.5", "default", "Fresh", active.Token, nil, "", later); status != http.StatusOK {
+		h.Mu.Unlock()
+		t.Fatalf("cancel status = %d, want %d", status, http.StatusOK)
+	}
+	if !h.lastGenerationSweep.IsZero() {
+		h.Mu.Unlock()
+		t.Fatal("hot-path cancel triggered full generation sweep")
+	}
+	h.Mu.Unlock()
+}
+
+func TestMatchmakingTagLeaseCountsStayAccurateAcrossExpiryAndMigration(t *testing.T) {
+	h := newTestLobbyHandler()
+	base := time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC)
+	leaseTimeout := h.Config.Timeouts.MatchmakingTagLease.Duration()
+
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+
+	var tokens []string
+	for i := range maxMatchmakingTagLeasesPerIP {
+		selfTag := fmt.Sprintf("L%03d", i)
+		peerTag := fmt.Sprintf("P%03d", i)
+		queue := fmt.Sprintf("code.%s-%s", strings.ToLower(selfTag), strings.ToLower(peerTag))
+		resp, status := h.refreshOrCreateMatchmakingTicketLocked(
+			fmt.Sprintf("T%d", i),
+			testPool(queue),
+			"198.51.100.10",
+			45860,
+			matchmakingMetadata{Character: "Carbon"},
+			"",
+			&matchmakingTagPair{Self: selfTag, Peer: peerTag},
+			nil,
+			nil,
+			"",
+			accountBinding{},
+			base,
+		)
+		if status != http.StatusOK {
+			t.Fatalf("lease %d status = %d", i, status)
+		}
+		tokens = append(tokens, resp.TagToken)
+	}
+	if got := h.matchmakingTagLeaseCountForIPLocked("198.51.100.10"); got != maxMatchmakingTagLeasesPerIP {
+		t.Fatalf("lease count = %d, want %d", got, maxMatchmakingTagLeasesPerIP)
+	}
+
+	// Migrate lease 0 to a new IP and verify counts transfer cleanly.
+	if _, status := h.reserveMatchmakingTagLocked("0.9.5", "L000", tokens[0], "0.9.5|code.l000-p000|T0", "198.51.100.20", base.Add(time.Second)); status != http.StatusOK {
+		t.Fatalf("migrate status = %d", status)
+	}
+	if got := h.matchmakingTagLeaseCountForIPLocked("198.51.100.10"); got != maxMatchmakingTagLeasesPerIP-1 {
+		t.Fatalf("old IP count after migrate = %d, want %d", got, maxMatchmakingTagLeasesPerIP-1)
+	}
+	if got := h.matchmakingTagLeaseCountForIPLocked("198.51.100.20"); got != 1 {
+		t.Fatalf("new IP count after migrate = %d, want 1", got)
+	}
+
+	// Fill old IP back to cap, then let all its leases expire and verify capacity sweep reclaims them.
+	if _, status := h.reserveMatchmakingTagLocked("0.9.5", "L999", "", "0.9.5|code.l999-p999|T999", "198.51.100.10", base.Add(time.Second)); status != http.StatusOK {
+		t.Fatalf("refill status = %d", status)
+	}
+	afterExpiry := base.Add(leaseTimeout + 2*time.Second)
+	if _, status := h.reserveMatchmakingTagLocked("0.9.5", "LNEW", "", "0.9.5|code.lnew-pnew|TNEW", "198.51.100.10", afterExpiry); status != http.StatusOK {
+		t.Fatalf("post-expiry reservation status = %d, want %d", status, http.StatusOK)
+	}
+	if got := h.matchmakingTagLeaseCountForIPLocked("198.51.100.10"); got != 1 {
+		t.Fatalf("count after capacity sweep = %d, want 1", got)
+	}
+	if h.lastTagLeaseSweep != afterExpiry {
+		t.Fatalf("lastTagLeaseSweep = %v, want %v", h.lastTagLeaseSweep, afterExpiry)
+	}
+}

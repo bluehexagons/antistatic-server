@@ -138,7 +138,7 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	exists := ticket != nil && (ticket.MatchedID != "" || ticket.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()))
 	generation := h.Generations[generationKey]
 	canceled := generation != nil && generation.Canceled && (generation.ExpiresAt.IsZero() || !now.After(generation.ExpiresAt))
-	atCapacity := !exists && token == "" && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets)
+	atCapacity := !exists && token == "" && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.atActiveMatchmakingTicketCapacityLocked())
 	h.Mu.RUnlock()
 	if exists || token != "" {
 		return accountBinding{}, http.StatusOK, 0
@@ -148,12 +148,15 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	}
 	if atCapacity {
 		h.Mu.Lock()
-		h.cleanupMatchmakingLocked(now)
-		ticket = h.Tickets[key]
-		exists = ticket != nil && (ticket.MatchedID != "" || ticket.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()))
-		generation = h.Generations[generationKey]
+		h.ensureMatchmakingIndexesLocked()
+		if shouldSweepMatchmakingAt(h.lastMatchmakingSweep, now) {
+			h.cleanupMatchmakingLocked(now)
+		}
+		ticket = h.expireTicketLocked(key, now)
+		exists = ticket != nil
+		generation = h.expireGenerationLocked(generationKey, now)
 		canceled = generation != nil && generation.Canceled
-		atCapacity = !exists && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets)
+		atCapacity = !exists && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.atActiveMatchmakingTicketCapacityLocked())
 		h.Mu.Unlock()
 		if exists {
 			return accountBinding{}, http.StatusOK, 0

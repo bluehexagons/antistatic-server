@@ -194,7 +194,12 @@ func (m *serverMetrics) snapshotRecentErrors() ([]recentError, []recentGameError
 }
 
 func (m *serverMetrics) activityIndex(start time.Time) int {
-	return int(start.Unix()/int64(activityBucketDuration/time.Hour)) % activityBucketCount
+	slot := start.Unix() / int64(activityBucketDuration/time.Second)
+	index := int(slot % activityBucketCount)
+	if index < 0 {
+		index += activityBucketCount
+	}
+	return index
 }
 
 func (m *serverMetrics) activityBucketLocked(now time.Time) *activityBucket {
@@ -301,25 +306,29 @@ func (m *serverMetrics) snapshotActivity(now time.Time) activitySummary {
 }
 
 type lobbyHandler struct {
-	Config              Config
-	Mu                  sync.RWMutex
-	Lobbies             map[string]*Lobby
-	lastLobbySweep      time.Time
-	Tickets             map[string]*MatchmakingTicket
-	Waiting             map[matchmakingPool]map[string]*MatchmakingTicket
-	Matches             map[string]*Match
-	Queues              map[matchmakingPool]*MatchmakingQueue
-	TagLeases           map[string]*MatchmakingTagLease
-	Generations         map[[32]byte]*matchmakingGeneration
-	Metrics             serverMetrics
-	Ticker              *time.Ticker
-	Done                chan struct{}
-	Once                sync.Once
-	StopOnce            sync.Once
-	MaintainWG          sync.WaitGroup
-	Store               *reportStore
-	Accounts            *accountAPI
-	LastStoreCompaction time.Time
+	Config               Config
+	Mu                   sync.RWMutex
+	Lobbies              map[string]*Lobby
+	lastLobbySweep       time.Time
+	Tickets              map[string]*MatchmakingTicket
+	Waiting              map[matchmakingPool]map[string]*MatchmakingTicket
+	Matches              map[string]*Match
+	Queues               map[matchmakingPool]*MatchmakingQueue
+	TagLeases            map[string]*MatchmakingTagLease
+	tagLeaseCounts       map[string]int
+	Generations          map[[32]byte]*matchmakingGeneration
+	lastMatchmakingSweep time.Time
+	lastTagLeaseSweep    time.Time
+	lastGenerationSweep  time.Time
+	Metrics              serverMetrics
+	Ticker               *time.Ticker
+	Done                 chan struct{}
+	Once                 sync.Once
+	StopOnce             sync.Once
+	MaintainWG           sync.WaitGroup
+	Store                *reportStore
+	Accounts             *accountAPI
+	LastStoreCompaction  time.Time
 }
 
 type healthResponse struct {

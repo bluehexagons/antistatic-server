@@ -23,6 +23,7 @@ const (
 	maxStoreReadBytes  = maxStoreFileBytes
 	maxStoreLineBytes  = 16 << 10
 	maxStoreRecords    = 10000
+	storeTrimBatchSize = 1000
 	netplayQueueSize   = 64
 	netplayMaxAttempts = 2
 	netplayRetryDelay  = 10 * time.Millisecond
@@ -340,7 +341,7 @@ func (s *reportStore) appendJSONLocked(collection storeCollection, record any) e
 	}
 	path := s.collectionPath(collection)
 	if s.counts[collection] >= maxStoreRecords {
-		if err := s.trimOldestLocked(collection, s.now(), maxStoreRecords-1); err != nil {
+		if err := s.trimOldestLocked(collection, s.now(), maxStoreRecords-storeTrimBatchSize); err != nil {
 			return err
 		}
 	}
