@@ -861,26 +861,25 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 }
 
 func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now time.Time) (*Match, *MatchmakingTicket) {
+	// A refresh can pair two existing tickets, so admission of new tickets
+	// alone cannot enforce the match limit.
+	if len(h.Matches) >= maxMatchmakingMatches {
+		if shouldSweepMatchmakingAt(h.lastMatchmakingSweep, now) {
+			h.cleanupMatchmakingLocked(now)
+		}
+		if len(h.Matches) >= maxMatchmakingMatches {
+			return nil, nil
+		}
+	}
+
 	ticketTimeout := h.Config.Timeouts.MatchmakingTicket.Duration()
-	leaseTimeout := h.Config.Timeouts.MatchmakingTagLease.Duration()
 	var candidate *MatchmakingTicket
 	for _, other := range h.Waiting[ticket.pool()] {
 		if other == ticket {
 			continue
 		}
-		if !other.waiting(now, ticketTimeout) {
-			h.recordQueueExpirationLocked(other, now)
-			h.deleteTicketLocked(other.Version, other.Queue, other.ID, now)
-			continue
-		}
-		if other.SelfTag != "" {
-			leaseKey := matchmakingTagLeaseKey(other.Version, other.SelfTag)
-			if lease := h.TagLeases[leaseKey]; lease != nil && lease.owns(other) && now.After(lease.CheckedIn.Add(leaseTimeout)) {
-				h.deleteTagLeaseLocked(leaseKey, lease, now)
-				continue
-			}
-		}
-		if !ticketsCompatible(ticket, other, now, ticketTimeout) {
+		key := matchmakingTicketKey(other.Version, other.Queue, other.ID)
+		if h.expireTicketLocked(key, now) == nil || !ticketsCompatible(ticket, other, now, ticketTimeout) {
 			continue
 		}
 
@@ -891,8 +890,6 @@ func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now 
 	if candidate == nil {
 		return nil, nil
 	}
-	candidate.Endpoints = candidate.endpointCheckIns.prune(candidate.Endpoints, now, ticketTimeout)
-
 	first, second := ticket, candidate
 	if candidate.CreatedAt.Before(ticket.CreatedAt) || (candidate.CreatedAt.Equal(ticket.CreatedAt) && candidate.ID < ticket.ID) {
 		first, second = candidate, ticket
@@ -1031,29 +1028,15 @@ func (h *lobbyHandler) matchmakingStateLocked(version, queue, ticketID string, t
 	if !tokensEqual(token, ticket.Token) {
 		return nil, http.StatusForbidden
 	}
+	if h.expireTicketLocked(key, now) == nil {
+		return nil, http.StatusNotFound
+	}
 
 	if ticket.MatchedID != "" {
 		if match, ok := h.Matches[ticket.MatchedID]; ok {
-			if h.expireMatchLocked(ticket.MatchedID, match, now) {
-				if now.After(ticket.CheckedIn.Add(h.Config.Timeouts.MatchmakingReportRetention.Duration())) {
-					h.deleteTicketLocked(version, queue, ticketID, now)
-					return nil, http.StatusNotFound
-				}
-				return h.matchmakingTicketResponseLocked("canceled", ticket, now), http.StatusOK
-			}
 			return h.matchmakingPairResponseLocked(ticket, match, now), http.StatusOK
 		}
-		if now.After(ticket.CheckedIn.Add(h.Config.Timeouts.MatchmakingReportRetention.Duration())) {
-			h.deleteTicketLocked(version, queue, ticketID, now)
-			return nil, http.StatusNotFound
-		}
 		return h.matchmakingTicketResponseLocked("canceled", ticket, now), http.StatusOK
-	}
-
-	if !ticket.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()) {
-		h.recordQueueExpirationLocked(ticket, now)
-		h.deleteTicketLocked(version, queue, ticketID, now)
-		return nil, http.StatusNotFound
 	}
 
 	return h.matchmakingTicketResponseLocked("waiting", ticket, now), http.StatusOK

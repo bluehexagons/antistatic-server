@@ -1117,6 +1117,59 @@ func TestMatchmakingExpiresEndpointFamiliesIndependently(t *testing.T) {
 	}
 }
 
+func TestMatchmakingIgnoresExpiredEndpointWhenPairing(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Unix(1000, 0)
+	timeout := h.Config.Timeouts.MatchmakingTicket.Duration()
+	checkIn := func(id, ip, token string, at time.Time) *matchmakingResponse {
+		t.Helper()
+		response, status := h.refreshOrCreateMatchmakingTicketLocked(id, testPool("default"), ip, 45860,
+			matchmakingMetadata{Character: "Silicon"}, token, nil, nil, nil, "", accountBinding{}, at)
+		if status != http.StatusOK {
+			t.Fatalf("%s check-in returned %d", id, status)
+		}
+		return response
+	}
+	first := checkIn("TicketA", "198.51.100.10", "", now)
+	checkIn("TicketA", "2001:db8::1", first.Token, now.Add(timeout/2))
+	second := checkIn("TicketB", "198.51.100.10", "", now.Add(timeout+time.Second))
+	if second.Match == nil {
+		t.Fatal("an expired IPv4 route blocked pairing with the live IPv6 route")
+	}
+	if got := second.Match.Peer.Endpoints; !reflect.DeepEqual(got, []Endpoint{{IP: "2001:db8::1", Port: 45860}}) {
+		t.Fatalf("peer endpoints = %#v, want only the live IPv6 route", got)
+	}
+}
+
+func TestMatchmakingRefreshRespectsMatchCapacity(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Unix(1000, 0)
+	checkIn := func(id, ip, token string, at time.Time) *matchmakingResponse {
+		t.Helper()
+		response, status := h.refreshOrCreateMatchmakingTicketLocked(id, testPool("default"), ip, 45860,
+			matchmakingMetadata{Character: "Silicon"}, token, nil, nil, nil, "", accountBinding{}, at)
+		if status != http.StatusOK {
+			t.Fatalf("%s check-in returned %d", id, status)
+		}
+		return response
+	}
+	checkIn("TicketA", "198.51.100.10", "", now)
+	second := checkIn("TicketB", "198.51.100.10", "", now)
+	for i := range maxMatchmakingMatches {
+		id := fmt.Sprint(i)
+		h.Matches[id] = &Match{ID: id, CreatedAt: now}
+	}
+	second = checkIn("TicketB", "198.51.100.20", second.Token, now)
+	if second.Status != "waiting" || len(h.Matches) != maxMatchmakingMatches {
+		t.Fatalf("refresh at capacity returned %s with %d matches", second.Status, len(h.Matches))
+	}
+	delete(h.Matches, "0")
+	second = checkIn("TicketB", "198.51.100.20", second.Token, now)
+	if second.Match == nil || len(h.Matches) != maxMatchmakingMatches {
+		t.Fatalf("refresh with room returned %s with %d matches", second.Status, len(h.Matches))
+	}
+}
+
 func TestMatchmakingPutLongPollWakesOnMatch(t *testing.T) {
 	h := newTestLobbyHandler()
 
@@ -1619,6 +1672,29 @@ func TestExpiredTagLeaseCleansWaitingSearchButRetainsMatchedTicket(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestMatchmakingPollExpiresWaitingTicketWithItsTagLease(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Unix(1000, 0)
+	h.Config.Timeouts.MatchmakingTagLease = ConfigDuration(time.Second)
+	queue := "code.alpha1-bravo2"
+	response, status := h.refreshOrCreateMatchmakingTicketLocked("TicketA", testPool(queue), "198.51.100.10", 45860,
+		matchmakingMetadata{Character: "Carbon"}, "", &matchmakingTagPair{Self: "ALPHA1", Peer: "BRAVO2"}, nil, nil, "", accountBinding{}, now)
+	if status != http.StatusOK {
+		t.Fatalf("initial check-in returned %d", status)
+	}
+	key := matchmakingTicketKey("0.9.5", queue, "TicketA")
+	changed := h.Tickets[key].stateChanged
+	_, status = h.matchmakingStateLocked("0.9.5", queue, "TicketA", response.Token, now.Add(2*time.Second))
+	if status != http.StatusNotFound || h.Tickets[key] != nil {
+		t.Fatalf("poll returned %d, want 404 and removal of the expired ticket", status)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("other waiting polls were not notified")
 	}
 }
 
