@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o antistatic-s
 FROM alpine:3.24.4
 
 RUN apk --no-cache add ca-certificates
-RUN addgroup -S antistatic && adduser -S -G antistatic antistatic && mkdir -p /data && chown antistatic:antistatic /data
+RUN addgroup -S antistatic && adduser -S -G antistatic antistatic && mkdir -p /data /certs /app/certs && chown antistatic:antistatic /data /certs /app/certs
 
 WORKDIR /app
 

@@ -321,6 +321,8 @@ Gameplay metrics accept:
 
 ```json
 {
+  "client_version": "0.10.8",
+  "compatibility_id": "antistatic-v1",
   "event_id": "random-retry-id-0003",
   "mode": "versus",
   "stage": "arena",
@@ -342,6 +344,8 @@ Performance metrics accept:
 
 ```json
 {
+  "client_version": "0.10.8",
+  "compatibility_id": "antistatic-v1",
   "event_id": "random-retry-id-0004",
   "platform": "linux",
   "arch": "amd64",
