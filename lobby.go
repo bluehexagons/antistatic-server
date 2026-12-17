@@ -68,7 +68,7 @@ func (l *Lobby) CheckIn(ip string, port int, token string, localIPs []string, lo
 	defer l.Mu.Unlock()
 	if token != "" {
 		for _, m := range l.Members {
-			if m.Token != token {
+			if !tokensEqual(m.Token, token) {
 				continue
 			}
 			m.Endpoints = m.endpointCheckIns.merge(m.Endpoints, ip, port, now)
@@ -113,7 +113,7 @@ func (l *Lobby) CheckOut(token string) error {
 		return errLobbyMemberTokenMismatch
 	}
 	for k, m := range l.Members {
-		if token != m.Token {
+		if !tokensEqual(token, m.Token) {
 			continue
 		}
 		if len(l.Members) > 1 {

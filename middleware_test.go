@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/acme/autocert"
 )
 
 func TestGetClientIP(t *testing.T) {
@@ -344,5 +346,99 @@ func TestRequestIDMiddlewareRejectsUnsafeExistingID(t *testing.T) {
 
 	if rec.Header().Get("X-Request-ID") == existingID {
 		t.Error("unsafe X-Request-ID header should be replaced")
+	}
+}
+
+func TestRemoteIPCanonicalizesAndRejectsInvalid(t *testing.T) {
+	tests := []struct {
+		remote string
+		want   string
+	}{
+		{"[::ffff:198.51.100.7]:4321", "198.51.100.7"},
+		{"[2001:0db8::0001]:4321", "2001:db8::1"},
+		{"not-an-ip:4321", ""},
+	}
+	for _, tt := range tests {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = tt.remote
+		if got := remoteIP(req); got != tt.want {
+			t.Errorf("remoteIP(%q) = %q, want %q", tt.remote, got, tt.want)
+		}
+	}
+}
+
+func TestRateLimiterGroupsIPv6PrefixAndEvictsExpiredOnDemand(t *testing.T) {
+	rl := newRateLimiter(1, 1, time.Minute)
+	defer rl.Stop()
+
+	if !rl.allow("2001:db8:abcd::1") {
+		t.Fatal("first IPv6 request should be allowed")
+	}
+	if rl.allow("2001:db8:abcd::2") {
+		t.Fatal("second address in the same IPv6 /64 should share the rate-limit bucket")
+	}
+	if !rl.allow("2001:db8:abce::1") {
+		t.Fatal("different IPv6 /64 should have its own bucket")
+	}
+
+	target := "198.51.100.250"
+	shard := rl.shard(rateLimitKey(target))
+	maxPerShard := (maxRateLimitClients + rateLimiterShardCount - 1) / rateLimiterShardCount
+	expired := time.Now().Add(-rl.interval*10 - time.Second)
+	shard.mu.Lock()
+	for len(shard.clients) < maxPerShard {
+		shard.clients[string(rune(len(shard.clients)+1000))] = &bucket{tokens: 1, lastSeen: expired}
+	}
+	shard.mu.Unlock()
+
+	if !rl.allow(target) {
+		t.Fatal("full shard containing expired buckets should evict them on demand")
+	}
+}
+
+func TestSecurityHeadersCleansPathBeforeCORS(t *testing.T) {
+	nextCalled := false
+	handler := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nextCalled = true
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	for _, rawPath := range []string{
+		"/api/v1/reports/../reports/crash",
+		"/api/v1//metrics/gameplay",
+		"/admin/../admin/login",
+	} {
+		nextCalled = false
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodOptions, rawPath, nil)
+		req.URL.Path = rawPath
+		handler.ServeHTTP(rec, req)
+		if rec.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("%s exposed CORS header", rawPath)
+		}
+		if !nextCalled {
+			t.Errorf("%s OPTIONS short-circuited instead of reaching handler", rawPath)
+		}
+	}
+}
+
+func TestAcmeHTTPHandlerRejectsUntrustedHostRedirect(t *testing.T) {
+	mgr := &autocert.Manager{HostPolicy: autocert.HostWhitelist("lobby.example.com")}
+	handler := acmeHTTPHandler(mgr, "lobby.example.com")
+
+	badReq := httptest.NewRequest(http.MethodGet, "http://evil.example/path?x=1", nil)
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusNotFound {
+		t.Fatalf("untrusted host status = %d, want 404", badRec.Code)
+	}
+	if badRec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("missing security headers on ACME HTTP handler")
+	}
+
+	okReq := httptest.NewRequest(http.MethodGet, "http://lobby.example.com/status?ok=1", nil)
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusFound || okRec.Header().Get("Location") != "https://lobby.example.com/status?ok=1" {
+		t.Fatalf("trusted host redirect = %d %q", okRec.Code, okRec.Header().Get("Location"))
 	}
 }

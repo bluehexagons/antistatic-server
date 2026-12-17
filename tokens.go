@@ -2,12 +2,22 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
 	"strings"
 )
 
 const maxBearerTokenLength = 512
+
+func tokensEqual(a, b string) bool {
+	return a != "" && b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func digestsEqual(a, b [sha256.Size]byte) bool {
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
 
 func generateBearerToken() (string, error) {
 	bytes := make([]byte, 32)

@@ -79,7 +79,7 @@ type MatchmakingTagLease struct {
 
 func (l *MatchmakingTagLease) owns(ticket *MatchmakingTicket) bool {
 	return l != nil && ticket != nil && l.Version == ticket.Version &&
-		l.Tag == ticket.SelfTag && l.Token == ticket.TagToken &&
+		l.Tag == ticket.SelfTag && tokensEqual(l.Token, ticket.TagToken) &&
 		l.TicketKey == matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID)
 }
 
@@ -476,9 +476,10 @@ func (h *lobbyHandler) matchmakingTagLeaseCountForIPLocked(ownerIP string) int {
 	if ownerIP == "" {
 		return 0
 	}
+	ownerKey := rateLimitKey(ownerIP)
 	count := 0
 	for _, lease := range h.TagLeases {
-		if lease.OwnerIP == ownerIP {
+		if rateLimitKey(lease.OwnerIP) == ownerKey {
 			count++
 		}
 	}
@@ -557,10 +558,10 @@ func (h *lobbyHandler) reserveMatchmakingTagLocked(version, tag, token, ticketKe
 	h.cleanupMatchmakingTagLeasesLocked(now)
 	leaseKey := matchmakingTagLeaseKey(version, tag)
 	if existing := h.TagLeases[leaseKey]; existing != nil {
-		if token == "" || existing.Token != token {
+		if !tokensEqual(existing.Token, token) {
 			return "", http.StatusConflict
 		}
-		if ownerIP != existing.OwnerIP && h.matchmakingTagLeaseCountForIPLocked(ownerIP) >= maxMatchmakingTagLeasesPerIP {
+		if rateLimitKey(ownerIP) != rateLimitKey(existing.OwnerIP) && h.matchmakingTagLeaseCountForIPLocked(ownerIP) >= maxMatchmakingTagLeasesPerIP {
 			return "", http.StatusTooManyRequests
 		}
 		if existing.TicketKey != "" && existing.TicketKey != ticketKey {
@@ -633,7 +634,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 	key := matchmakingTicketKey(version, queue, ticketID)
 	generationKey := matchmakingGenerationKey(key, tags, registrationToken)
 	if existing, ok := h.Tickets[key]; ok {
-		if (token == "" || token != existing.Token) && !(token == "" && h.canRecoverMatchmakingTicketLocked(existing, tags, registrationToken, now)) {
+		if !tokensEqual(token, existing.Token) && !(token == "" && h.canRecoverMatchmakingTicketLocked(existing, tags, registrationToken, now)) {
 			return nil, http.StatusForbidden
 		}
 		if existing.MatchedID == "" && existing.Metadata != metadata {
@@ -915,7 +916,7 @@ func (h *lobbyHandler) matchmakingStateLocked(version, queue, ticketID string, t
 	if !ok {
 		return nil, http.StatusNotFound
 	}
-	if token == "" || token != ticket.Token {
+	if !tokensEqual(token, ticket.Token) {
 		return nil, http.StatusForbidden
 	}
 
@@ -973,7 +974,7 @@ func (h *lobbyHandler) newMatchmakingGenerationLocked(version string, tags *matc
 	if tags != nil {
 		generation.LeaseKey = matchmakingTagLeaseKey(version, tags.Self)
 		lease := h.TagLeases[generation.LeaseKey]
-		if lease != nil && lease.Token == tags.SelfToken && !now.After(lease.CheckedIn.Add(h.Config.Timeouts.MatchmakingTagLease.Duration())) {
+		if lease != nil && tokensEqual(lease.Token, tags.SelfToken) && !now.After(lease.CheckedIn.Add(h.Config.Timeouts.MatchmakingTagLease.Duration())) {
 			generation.Lease = lease
 		} else {
 			// DELETE may arrive before the first PUT (and hence before a lease).
@@ -1002,13 +1003,13 @@ func (h *lobbyHandler) cleanupMatchmakingGenerationsLocked(now time.Time) {
 
 func (h *lobbyHandler) canRecoverMatchmakingTicketLocked(ticket *MatchmakingTicket, tags *matchmakingTagPair, registrationToken string, now time.Time) bool {
 	if ticket != nil && ticket.codeOwnership == ([sha256.Size]byte{}) {
-		return registrationToken != "" && ticket.registrationOwnership == matchmakingRegistrationOwnership(matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID), registrationToken)
+		return registrationToken != "" && digestsEqual(ticket.registrationOwnership, matchmakingRegistrationOwnership(matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID), registrationToken))
 	}
-	if ticket == nil || tags == nil || tags.SelfToken == "" || ticket.codeOwnership != matchmakingCodeOwnership(tags) {
+	if ticket == nil || tags == nil || tags.SelfToken == "" || !digestsEqual(ticket.codeOwnership, matchmakingCodeOwnership(tags)) {
 		return false
 	}
 	lease := h.TagLeases[matchmakingTagLeaseKey(ticket.Version, tags.Self)]
-	return lease != nil && lease.Token == tags.SelfToken &&
+	return lease != nil && tokensEqual(lease.Token, tags.SelfToken) &&
 		!now.After(lease.CheckedIn.Add(h.Config.Timeouts.MatchmakingTagLease.Duration())) &&
 		lease.TicketKey == matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID)
 }
@@ -1040,8 +1041,15 @@ func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, 
 	key := matchmakingTicketKey(version, queue, ticketID)
 	ticket, ok := h.Tickets[key]
 	if !ok {
+		leaseConflict := false
+		if tags != nil {
+			lease := h.TagLeases[matchmakingTagLeaseKey(version, tags.Self)]
+			if lease != nil && !now.After(lease.CheckedIn.Add(h.Config.Timeouts.MatchmakingTagLease.Duration())) && !tokensEqual(lease.Token, tags.SelfToken) {
+				leaseConflict = true
+			}
+		}
 		generationKey := matchmakingGenerationKey(key, tags, registrationToken)
-		if generationKey != ([sha256.Size]byte{}) && token == "" && h.Generations[generationKey] == nil {
+		if generationKey != ([sha256.Size]byte{}) && token == "" && !leaseConflict && h.Generations[generationKey] == nil {
 			if len(h.Generations) >= maxMatchmakingGenerations {
 				return nil, http.StatusServiceUnavailable
 			}
@@ -1054,7 +1062,7 @@ func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, 
 		}
 		return nil, http.StatusNoContent
 	}
-	if (token == "" || token != ticket.Token) && !(token == "" && h.canRecoverMatchmakingTicketLocked(ticket, tags, registrationToken, now)) {
+	if !tokensEqual(token, ticket.Token) && !(token == "" && h.canRecoverMatchmakingTicketLocked(ticket, tags, registrationToken, now)) {
 		return nil, http.StatusForbidden
 	}
 	h.recordQueueCancellationLocked(ticket, now)
@@ -1232,7 +1240,7 @@ func (h *lobbyHandler) serveGameReport(w http.ResponseWriter, r *http.Request, t
 		h.respondError(w, "Matchmaking ticket not found", http.StatusNotFound)
 		return
 	}
-	if token == "" || token != t.Token {
+	if !tokensEqual(token, t.Token) {
 		h.Mu.Unlock()
 		h.respondError(w, "Invalid matchmaking ticket token", http.StatusForbidden)
 		return

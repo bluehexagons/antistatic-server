@@ -203,3 +203,60 @@ func TestStunValidatesMessageAndAttributeLengths(t *testing.T) {
 		})
 	}
 }
+
+func TestStunRejectsInvalidPeerAddresses(t *testing.T) {
+	txn := make([]byte, stunTransactionIDLength)
+	for _, addr := range []*net.UDPAddr{
+		nil,
+		{Port: 1234},
+		{IP: net.IPv4(127, 0, 0, 1), Port: 0},
+		{IP: net.IPv4(127, 0, 0, 1), Port: 70000},
+		{IP: net.IPv4zero, Port: 1234},
+		{IP: net.IPv6unspecified, Port: 1234},
+		{IP: net.IPv4(224, 0, 0, 1), Port: 1234},
+		{IP: net.ParseIP("ff02::1"), Port: 1234},
+	} {
+		if _, ok := buildBindingSuccess(txn, addr); ok {
+			t.Errorf("buildBindingSuccess(%v) succeeded, want false", addr)
+		}
+	}
+}
+
+func TestStunRateLimitsPeer(t *testing.T) {
+	serverConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &stunServer{
+		conn:    serverConn,
+		limiter: newRateLimiter(1, 1, time.Minute),
+	}
+	srv.wg.Go(srv.serve)
+	defer srv.Close(context.Background())
+
+	target := srv.localAddr().(*net.UDPAddr)
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	req := make([]byte, stunHeaderLength)
+	binary.BigEndian.PutUint16(req[0:2], stunBindingRequestType)
+	binary.BigEndian.PutUint32(req[4:8], stunMagicCookie)
+	if _, err := conn.WriteToUDP(req, target); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := conn.ReadFromUDP(make([]byte, stunMaxPacketLength)); err != nil {
+		t.Fatalf("first STUN request failed: %v", err)
+	}
+	if _, err := conn.WriteToUDP(req, target); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if _, _, err := conn.ReadFromUDP(make([]byte, stunMaxPacketLength)); err == nil {
+		t.Fatal("second STUN request should have been rate limited")
+	}
+}

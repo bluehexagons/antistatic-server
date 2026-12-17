@@ -237,3 +237,66 @@ func TestAccountGrantRedemptionCountsTowardLongPoll(t *testing.T) {
 		t.Fatalf("ticket did not return waiting: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestAccountPrepareSkipsRedeemWhenCanceledAndSeparatesInflight(t *testing.T) {
+	var redeemCalls atomic.Int32
+	var matchCalls atomic.Int32
+	db := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/relay/queue-grants/redeem":
+			redeemCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(accountBinding{ID: "qg_00000000000000000000000000000001", ExpiresAt: time.Now().Add(time.Minute)})
+		case "/v1/relay/matches":
+			matchCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"match_id": "rm_00000000000000000000000000000001", "expires_at": time.Now().Add(time.Minute)})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(db.Close)
+
+	h := newTestLobbyHandler()
+	h.Config.Service.CompatibilityID = "antistatic-v1"
+	api, err := newAccountAPI(db.URL, "test_relay_credential_for_account_db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Accounts = api
+
+	proof := strings.Repeat("Z", 43)
+	grant := strings.Repeat("G", 43)
+	h.Mu.Lock()
+	h.cancelMatchmakingLocked("antistatic-v1", accountMatchmakingQueue, "Canceled", "", nil, proof, time.Now())
+	h.Mu.Unlock()
+
+	_, status, _ := h.prepareAccountTicket(t.Context(), "Canceled", "", matchmakingRequest{
+		Queue:             accountMatchmakingQueue,
+		CompatibilityID:   "antistatic-v1",
+		RegistrationToken: proof,
+		QueueGrant:        grant,
+	})
+	if status != http.StatusConflict || redeemCalls.Load() != 0 {
+		t.Fatalf("canceled ticket status=%d redeemCalls=%d, want 409 and 0", status, redeemCalls.Load())
+	}
+
+	for range cap(api.redeemInflight) {
+		api.redeemInflight <- struct{}{}
+	}
+	defer func() {
+		for range cap(api.redeemInflight) {
+			<-api.redeemInflight
+		}
+	}()
+	if _, status, _ := h.prepareAccountTicket(t.Context(), "Blocked", "", matchmakingRequest{
+		Queue:             accountMatchmakingQueue,
+		CompatibilityID:   "antistatic-v1",
+		RegistrationToken: proof,
+		QueueGrant:        grant,
+	}); status != http.StatusServiceUnavailable {
+		t.Fatalf("saturated redeem semaphore status=%d, want 503", status)
+	}
+	var out map[string]any
+	if code, _ := api.post(t.Context(), api.matchInflight, "/v1/relay/matches", map[string]string{}, &out); code != http.StatusOK || matchCalls.Load() != 1 {
+		t.Fatalf("saturated redeem semaphore blocked match confirmation: code=%d calls=%d", code, matchCalls.Load())
+	}
+}

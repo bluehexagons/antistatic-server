@@ -30,10 +30,11 @@ var (
 )
 
 type accountAPI struct {
-	origin   string
-	token    string
-	client   *http.Client
-	inflight chan struct{}
+	origin         string
+	token          string
+	client         *http.Client
+	redeemInflight chan struct{}
+	matchInflight  chan struct{}
 }
 
 func newAccountAPI(origin, token string) (*accountAPI, error) {
@@ -54,7 +55,8 @@ func newAccountAPI(origin, token string) (*accountAPI, error) {
 			Timeout:       3 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		inflight: make(chan struct{}, 8),
+		redeemInflight: make(chan struct{}, 8),
+		matchInflight:  make(chan struct{}, 8),
 	}, nil
 }
 
@@ -85,10 +87,10 @@ type accountPairing struct {
 	matchID         string
 }
 
-func (a *accountAPI) post(ctx context.Context, path string, input, output any) (int, time.Duration) {
+func (a *accountAPI) post(ctx context.Context, slots chan struct{}, path string, input, output any) (int, time.Duration) {
 	select {
-	case a.inflight <- struct{}{}:
-		defer func() { <-a.inflight }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		return http.StatusServiceUnavailable, 0
 	}
@@ -129,12 +131,39 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 		return accountBinding{}, http.StatusBadRequest, 0
 	}
 	key := matchmakingTicketKey(req.CompatibilityID, req.Queue, ticketID)
+	now := time.Now()
+	generationKey := matchmakingGenerationKey(key, nil, req.RegistrationToken)
 	h.Mu.RLock()
 	ticket := h.Tickets[key]
-	exists := ticket != nil && (ticket.MatchedID != "" || ticket.waiting(time.Now(), h.Config.Timeouts.MatchmakingTicket.Duration()))
+	exists := ticket != nil && (ticket.MatchedID != "" || ticket.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()))
+	generation := h.Generations[generationKey]
+	canceled := generation != nil && generation.Canceled && (generation.ExpiresAt.IsZero() || !now.After(generation.ExpiresAt))
+	atCapacity := !exists && token == "" && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets)
 	h.Mu.RUnlock()
 	if exists || token != "" {
 		return accountBinding{}, http.StatusOK, 0
+	}
+	if canceled {
+		return accountBinding{}, http.StatusConflict, 0
+	}
+	if atCapacity {
+		h.Mu.Lock()
+		h.cleanupMatchmakingLocked(now)
+		ticket = h.Tickets[key]
+		exists = ticket != nil && (ticket.MatchedID != "" || ticket.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()))
+		generation = h.Generations[generationKey]
+		canceled = generation != nil && generation.Canceled
+		atCapacity = !exists && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets)
+		h.Mu.Unlock()
+		if exists {
+			return accountBinding{}, http.StatusOK, 0
+		}
+		if canceled {
+			return accountBinding{}, http.StatusConflict, 0
+		}
+		if atCapacity {
+			return accountBinding{}, http.StatusServiceUnavailable, 0
+		}
 	}
 	if req.QueueGrant == "" {
 		return accountBinding{}, http.StatusBadRequest, 0
@@ -144,7 +173,7 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	// after a lost response or relay restart with the same ticket proof.
 	bindingKey := fmt.Sprintf("%x", matchmakingRegistrationOwnership(key, req.RegistrationToken))
 	var binding accountBinding
-	status, retry := h.Accounts.post(ctx, "/v1/relay/queue-grants/redeem", map[string]string{
+	status, retry := h.Accounts.post(ctx, h.Accounts.redeemInflight, "/v1/relay/queue-grants/redeem", map[string]string{
 		"grant": req.QueueGrant, "ticket_id": bindingKey, "queue": req.Queue,
 		"compatibility_id": req.CompatibilityID,
 	}, &binding)
@@ -181,9 +210,12 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketID, token string) {
+	if h.Accounts == nil {
+		return
+	}
 	h.Mu.Lock()
 	ticket := h.Tickets[matchmakingTicketKey(version, accountMatchmakingQueue, ticketID)]
-	if ticket == nil || ticket.Token != token {
+	if ticket == nil || !tokensEqual(ticket.Token, token) {
 		h.Mu.Unlock()
 		return
 	}
@@ -210,7 +242,7 @@ func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketI
 		MatchID   string    `json:"match_id"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	status, retry := h.Accounts.post(ctx, "/v1/relay/matches", pair.assignment, &confirmation)
+	status, retry := h.Accounts.post(ctx, h.Accounts.matchInflight, "/v1/relay/matches", pair.assignment, &confirmation)
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	if h.Matches[match.ID] != match {

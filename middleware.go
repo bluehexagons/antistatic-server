@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -70,8 +72,10 @@ func getRequestID(r *http.Request) string {
 
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		adminRequest := r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/")
-		if !adminRequest && !isIngestionPath(r.URL.Path) {
+		cleanPath := path.Clean("/" + r.URL.Path)
+		adminRequest := cleanPath == "/admin" || strings.HasPrefix(cleanPath, "/admin/")
+		ingestionRequest := isIngestionPath(cleanPath)
+		if !adminRequest && !ingestionRequest {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE, OPTIONS")
 			w.Header().Set(
@@ -87,13 +91,13 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		if adminRequest {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'")
-		} else if r.URL.Path == "/" {
+		} else if cleanPath == "/" {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		} else {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		}
 
-		if r.Method == "OPTIONS" && !adminRequest && !isIngestionPath(r.URL.Path) {
+		if r.Method == "OPTIONS" && !adminRequest && !ingestionRequest {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -123,6 +127,7 @@ func withTimeout(timeout time.Duration) func(http.Handler) http.Handler {
 
 type rateLimiter struct {
 	shards    [rateLimiterShardCount]rateLimiterShard
+	seed      maphash.Seed
 	rate      float64
 	burst     float64
 	interval  time.Duration
@@ -144,6 +149,7 @@ type bucket struct {
 
 func newRateLimiter(rate, burst int, interval time.Duration) *rateLimiter {
 	rl := &rateLimiter{
+		seed:     maphash.MakeSeed(),
 		rate:     float64(rate),
 		burst:    float64(burst),
 		interval: interval,
@@ -188,22 +194,48 @@ func (rl *rateLimiter) cleanup() {
 	}
 }
 
+// rateLimitKey canonicalizes IPv4/IPv4-mapped addresses and aggregates
+// non-loopback IPv6 addresses to their /64 prefix so one allocation cannot
+// fan out across unlimited rate-limit buckets or shard slots.
+func rateLimitKey(ip string) string {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return ip
+	}
+	if v4 := parsed.To4(); v4 != nil {
+		return v4.String()
+	}
+	if parsed.IsLoopback() {
+		return parsed.String()
+	}
+	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
 func (rl *rateLimiter) allow(ip string) bool {
-	shard := rl.shard(ip)
+	key := rateLimitKey(ip)
+	shard := rl.shard(key)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
 
 	now := time.Now()
-	b, exists := shard.clients[ip]
+	b, exists := shard.clients[key]
 	if !exists {
-		if len(shard.clients) >= (maxRateLimitClients+rateLimiterShardCount-1)/rateLimiterShardCount {
-			return false
+		maxPerShard := (maxRateLimitClients + rateLimiterShardCount - 1) / rateLimiterShardCount
+		if len(shard.clients) >= maxPerShard {
+			for existingKey, existing := range shard.clients {
+				if now.Sub(existing.lastSeen) > rl.interval*10 {
+					delete(shard.clients, existingKey)
+				}
+			}
+			if len(shard.clients) >= maxPerShard {
+				return false
+			}
 		}
 		b = &bucket{
 			tokens:   rl.burst - 1,
 			lastSeen: now,
 		}
-		shard.clients[ip] = b
+		shard.clients[key] = b
 		return true
 	}
 
@@ -222,12 +254,10 @@ func (rl *rateLimiter) allow(ip string) bool {
 }
 
 func (rl *rateLimiter) shard(ip string) *rateLimiterShard {
-	var h uint32 = 2166136261
-	for i := 0; i < len(ip); i++ {
-		h ^= uint32(ip[i])
-		h *= 16777619
-	}
-	return &rl.shards[h%rateLimiterShardCount]
+	var h maphash.Hash
+	h.SetSeed(rl.seed)
+	_, _ = h.WriteString(ip)
+	return &rl.shards[h.Sum64()%rateLimiterShardCount]
 }
 
 func (rl *rateLimiter) middleware(next http.Handler) http.Handler {
@@ -291,12 +321,12 @@ func setTrustedProxyCIDRs(value string) error {
 func remoteIP(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		if parsed := net.ParseIP(r.RemoteAddr); parsed != nil {
-			return parsed.String()
-		}
-		return ""
+		ip = r.RemoteAddr
 	}
-	return ip
+	if parsed := net.ParseIP(ip); parsed != nil {
+		return parsed.String()
+	}
+	return ""
 }
 
 func isTrustedProxy(ip string) bool {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 )
 
 // Minimal RFC 5389 STUN responder. The lobby server speaks just enough STUN
@@ -25,10 +26,13 @@ const (
 	stunIPv4Family          byte   = 0x01
 	stunIPv6Family          byte   = 0x02
 	stunMaxPacketLength            = 1500
+	stunRateLimitPerMinute         = 300
+	stunRateLimitBurst             = 120
 )
 
 type stunServer struct {
 	conn      *net.UDPConn
+	limiter   *rateLimiter
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
@@ -49,7 +53,10 @@ func startStunServer(host string, port int) (*stunServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &stunServer{conn: conn}
+	s := &stunServer{
+		conn:    conn,
+		limiter: newRateLimiter(stunRateLimitPerMinute, stunRateLimitBurst, time.Minute),
+	}
 	s.wg.Go(s.serve)
 	return s, nil
 }
@@ -106,6 +113,9 @@ func (s *stunServer) handlePacket(b []byte, raddr *net.UDPAddr) {
 			return
 		}
 	}
+	if raddr == nil || raddr.IP == nil || (s.limiter != nil && !s.limiter.allow(raddr.IP.String())) {
+		return
+	}
 	txn := b[8:stunHeaderLength]
 	resp, ok := buildBindingSuccess(txn, raddr)
 	if !ok {
@@ -120,7 +130,8 @@ func (s *stunServer) handlePacket(b []byte, raddr *net.UDPAddr) {
 // single XOR-MAPPED-ADDRESS attribute that reflects raddr back to the caller
 // (per RFC 5389 §15.2).
 func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
-	if len(txn) != stunTransactionIDLength {
+	if len(txn) != stunTransactionIDLength || raddr == nil || raddr.IP == nil ||
+		raddr.Port <= 0 || raddr.Port > 65535 || raddr.IP.IsUnspecified() || raddr.IP.IsMulticast() {
 		return nil, false
 	}
 	v4 := raddr.IP.To4()
@@ -186,6 +197,9 @@ func (s *stunServer) Close(ctx context.Context) {
 		select {
 		case <-done:
 		case <-ctx.Done():
+		}
+		if s.limiter != nil {
+			s.limiter.Stop()
 		}
 	})
 }

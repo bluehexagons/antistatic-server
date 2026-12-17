@@ -227,3 +227,20 @@ func TestActiveCodeGenerationSurvivesLeaseRenewal(t *testing.T) {
 		t.Fatalf("renewed generation replay: %d", status)
 	}
 }
+
+func TestCompetingPrePutDeleteDoesNotStoreGenerationForActiveLease(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Now()
+	ownerTags := &matchmakingTagPair{Self: "ALPHA1", Peer: "BRAVO2", SelfToken: "owner-proof"}
+	if _, status := registerGeneration(h, "Owner", "code.alpha1-bravo2", "", "", ownerTags, now); status != http.StatusOK {
+		t.Fatalf("owner registration: %d", status)
+	}
+	before := len(h.Generations)
+	rivalTags := &matchmakingTagPair{Self: "ALPHA1", Peer: "BRAVO2", SelfToken: "rival-proof"}
+	if _, status := h.cancelMatchmakingLocked("0.9.5", "code.alpha1-bravo2", "RivalAbsent", "", rivalTags, "", now); status != http.StatusNoContent {
+		t.Fatalf("rival delete: %d", status)
+	}
+	if len(h.Generations) != before {
+		t.Fatalf("generations grew from %d to %d for conflicting lease delete", before, len(h.Generations))
+	}
+}

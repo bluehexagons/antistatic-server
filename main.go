@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -236,7 +237,7 @@ func main() {
 			Prompt:     autocert.AcceptTOS,
 			HostPolicy: autocert.HostWhitelist(autocertDomain),
 		}
-		mux.Handle("/.well-known/acme-challenge/", mgr.HTTPHandler(nil))
+		mux.Handle("/.well-known/acme-challenge/", mgr.HTTPHandler(http.NotFoundHandler()))
 	}
 
 	rl := newRateLimiter(60, 120, time.Minute)
@@ -265,6 +266,26 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("Server stopped gracefully")
+}
+
+// acmeHTTPHandler serves ACME HTTP-01 challenges and redirects only the
+// configured autocert domain to HTTPS, preventing open redirects via Host.
+func acmeHTTPHandler(mgr *autocert.Manager, domain string) http.Handler {
+	return securityHeaders(mgr.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+			return
+		}
+		host := r.Host
+		if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+			host = parsedHost
+		}
+		if domain == "" || !strings.EqualFold(host, domain) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "https://"+domain+r.URL.RequestURI(), http.StatusFound)
+	})))
 }
 
 // Bind every configured socket before serving /health. In particular, an
@@ -310,7 +331,7 @@ func serve(ctx context.Context, httpHandler http.Handler, mgr *autocert.Manager)
 			return err
 		}
 		if noHTTP {
-			if err := bind("ACME challenge HTTP", ":80", mgr.HTTPHandler(nil), nil); err != nil {
+			if err := bind("ACME challenge HTTP", ":80", acmeHTTPHandler(mgr, autocertDomain), nil); err != nil {
 				return err
 			}
 		}
