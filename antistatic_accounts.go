@@ -130,43 +130,27 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 		(req.QueueGrant != "" && !accountGrantPattern.MatchString(req.QueueGrant)) {
 		return accountBinding{}, http.StatusBadRequest, 0
 	}
-	key := matchmakingTicketKey(req.CompatibilityID, req.Queue, ticketID)
-	now := time.Now()
-	generationKey := matchmakingGenerationKey(key, nil, req.RegistrationToken)
-	h.Mu.RLock()
-	ticket := h.Tickets[key]
-	exists := ticket != nil && (ticket.MatchedID != "" || ticket.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()))
-	generation := h.Generations[generationKey]
-	canceled := generation != nil && generation.Canceled && (generation.ExpiresAt.IsZero() || !now.After(generation.ExpiresAt))
-	atCapacity := !exists && token == "" && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.atActiveMatchmakingTicketCapacityLocked())
-	h.Mu.RUnlock()
-	if exists || token != "" {
+	if token != "" {
 		return accountBinding{}, http.StatusOK, 0
 	}
-	if canceled {
+
+	key := matchmakingTicketKey(req.CompatibilityID, req.Queue, ticketID)
+	generationKey := matchmakingGenerationKey(key, nil, req.RegistrationToken)
+	h.Mu.Lock()
+	now := time.Now()
+	h.ensureMatchmakingIndexesLocked()
+	if h.expireTicketLocked(h.Tickets[key], now) != nil {
+		h.Mu.Unlock()
+		return accountBinding{}, http.StatusOK, 0
+	}
+	if generation := h.expireGenerationLocked(generationKey, now); generation != nil && generation.Canceled {
+		h.Mu.Unlock()
 		return accountBinding{}, http.StatusConflict, 0
 	}
+	atCapacity := h.matchmakingAdmissionFullLocked(true, now)
+	h.Mu.Unlock()
 	if atCapacity {
-		h.Mu.Lock()
-		h.ensureMatchmakingIndexesLocked()
-		if shouldSweepMatchmakingAt(h.lastMatchmakingSweep, now) {
-			h.cleanupMatchmakingLocked(now)
-		}
-		ticket = h.expireTicketLocked(key, now)
-		exists = ticket != nil
-		generation = h.expireGenerationLocked(generationKey, now)
-		canceled = generation != nil && generation.Canceled
-		atCapacity = !exists && (len(h.Matches) >= maxMatchmakingMatches || len(h.Generations) >= maxMatchmakingGenerations || h.atActiveMatchmakingTicketCapacityLocked())
-		h.Mu.Unlock()
-		if exists {
-			return accountBinding{}, http.StatusOK, 0
-		}
-		if canceled {
-			return accountBinding{}, http.StatusConflict, 0
-		}
-		if atCapacity {
-			return accountBinding{}, http.StatusServiceUnavailable, 0
-		}
+		return accountBinding{}, http.StatusServiceUnavailable, 0
 	}
 	if req.QueueGrant == "" {
 		return accountBinding{}, http.StatusBadRequest, 0

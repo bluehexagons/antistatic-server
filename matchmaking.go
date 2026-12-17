@@ -441,8 +441,7 @@ func (h *lobbyHandler) cleanupMatchmakingLocked(now time.Time) {
 
 // expireTicketLocked applies the single-ticket expiry and endpoint-pruning rules
 // in O(1) so hot-path requests avoid full-map sweeps under h.Mu.Lock().
-func (h *lobbyHandler) expireTicketLocked(key string, now time.Time) *MatchmakingTicket {
-	ticket := h.Tickets[key]
+func (h *lobbyHandler) expireTicketLocked(ticket *MatchmakingTicket, now time.Time) *MatchmakingTicket {
 	if ticket == nil {
 		return nil
 	}
@@ -462,8 +461,9 @@ func (h *lobbyHandler) expireTicketLocked(key string, now time.Time) *Matchmakin
 	if ticket.SelfTag != "" {
 		leaseKey := matchmakingTagLeaseKey(ticket.Version, ticket.SelfTag)
 		if lease := h.TagLeases[leaseKey]; lease != nil && now.After(lease.CheckedIn.Add(h.Config.Timeouts.MatchmakingTagLease.Duration())) {
+			ownsTicket := lease.owns(ticket)
 			h.deleteTagLeaseLocked(leaseKey, lease, now)
-			if h.Tickets[key] == nil {
+			if ownsTicket {
 				return nil
 			}
 		}
@@ -617,6 +617,22 @@ func (h *lobbyHandler) atActiveMatchmakingTicketCapacityLocked() bool {
 	return len(h.Tickets) >= maxMatchmakingTickets && h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets
 }
 
+func (h *lobbyHandler) matchmakingAdmissionFullLocked(needsGeneration bool, now time.Time) bool {
+	atCapacity := func() bool {
+		return len(h.Matches) >= maxMatchmakingMatches ||
+			(needsGeneration && len(h.Generations) >= maxMatchmakingGenerations) ||
+			h.atActiveMatchmakingTicketCapacityLocked()
+	}
+	if !atCapacity() {
+		return false
+	}
+	if !shouldSweepMatchmakingAt(h.lastMatchmakingSweep, now) {
+		return true
+	}
+	h.cleanupMatchmakingLocked(now)
+	return atCapacity()
+}
+
 func (h *lobbyHandler) reserveMatchmakingTagLocked(version, tag, token, ticketKey, ownerIP string, now time.Time) (string, int) {
 	if tag == "" {
 		return "", http.StatusOK
@@ -723,7 +739,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 	version, queue := pool.CompatibilityID, pool.Queue
 	key := matchmakingTicketKey(version, queue, ticketID)
 	generationKey := matchmakingGenerationKey(key, tags, registrationToken)
-	if existing := h.expireTicketLocked(key, now); existing != nil {
+	if existing := h.expireTicketLocked(h.Tickets[key], now); existing != nil {
 		if !tokensEqual(token, existing.Token) && !(token == "" && h.canRecoverMatchmakingTicketLocked(existing, tags, registrationToken, now)) {
 			return nil, http.StatusForbidden
 		}
@@ -786,16 +802,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 		return nil, http.StatusConflict
 	}
 
-	atCapacity := h.atActiveMatchmakingTicketCapacityLocked() ||
-		len(h.Matches) >= maxMatchmakingMatches ||
-		((tags != nil || registrationToken != "") && len(h.Generations) >= maxMatchmakingGenerations)
-	if atCapacity && shouldSweepMatchmakingAt(h.lastMatchmakingSweep, now) {
-		h.cleanupMatchmakingLocked(now)
-		atCapacity = h.atActiveMatchmakingTicketCapacityLocked() ||
-			len(h.Matches) >= maxMatchmakingMatches ||
-			((tags != nil || registrationToken != "") && len(h.Generations) >= maxMatchmakingGenerations)
-	}
-	if atCapacity {
+	if h.matchmakingAdmissionFullLocked(tags != nil || registrationToken != "", now) {
 		return nil, http.StatusServiceUnavailable
 	}
 
@@ -878,8 +885,7 @@ func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now 
 		if other == ticket {
 			continue
 		}
-		key := matchmakingTicketKey(other.Version, other.Queue, other.ID)
-		if h.expireTicketLocked(key, now) == nil || !ticketsCompatible(ticket, other, now, ticketTimeout) {
+		if h.expireTicketLocked(other, now) == nil || !ticketsCompatible(ticket, other, now, ticketTimeout) {
 			continue
 		}
 
@@ -1028,7 +1034,7 @@ func (h *lobbyHandler) matchmakingStateLocked(version, queue, ticketID string, t
 	if !tokensEqual(token, ticket.Token) {
 		return nil, http.StatusForbidden
 	}
-	if h.expireTicketLocked(key, now) == nil {
+	if h.expireTicketLocked(ticket, now) == nil {
 		return nil, http.StatusNotFound
 	}
 
@@ -1361,10 +1367,10 @@ func (h *lobbyHandler) serveGameReport(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	key := matchmakingTicketKey(report.CompatibilityID, queue, ticketID)
-	now := time.Now()
 	h.Mu.Lock()
+	now := time.Now()
 	h.ensureMatchmakingIndexesLocked()
-	t := h.expireTicketLocked(key, now)
+	t := h.expireTicketLocked(h.Tickets[key], now)
 	if t == nil {
 		h.Mu.Unlock()
 		h.respondError(w, "Matchmaking ticket not found", http.StatusNotFound)

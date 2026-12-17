@@ -279,6 +279,25 @@ func TestAccountPrepareSkipsRedeemWhenCanceledAndSeparatesInflight(t *testing.T)
 		t.Fatalf("canceled ticket status=%d redeemCalls=%d, want 409 and 0", status, redeemCalls.Load())
 	}
 
+	now := time.Now()
+	_, status = h.refreshOrCreateMatchmakingTicketLocked("Expired",
+		matchmakingPool{CompatibilityID: "antistatic-v1", Queue: accountMatchmakingQueue}, "198.51.100.10", 45860,
+		matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, proof,
+		accountBinding{ID: "qg_00000000000000000000000000000002", ExpiresAt: now.Add(time.Minute)},
+		now.Add(-h.Config.Timeouts.MatchmakingTicket.Duration()-time.Second))
+	if status != http.StatusOK {
+		t.Fatalf("expired-ticket setup returned %d", status)
+	}
+	_, status, _ = h.prepareAccountTicket(t.Context(), "Expired", "", matchmakingRequest{
+		Queue:             accountMatchmakingQueue,
+		CompatibilityID:   "antistatic-v1",
+		RegistrationToken: proof,
+		QueueGrant:        grant,
+	})
+	if status != http.StatusConflict || redeemCalls.Load() != 0 {
+		t.Fatalf("expired ticket status=%d redeemCalls=%d, want 409 and 0", status, redeemCalls.Load())
+	}
+
 	for range cap(api.redeemInflight) {
 		api.redeemInflight <- struct{}{}
 	}
