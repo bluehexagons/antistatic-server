@@ -38,7 +38,7 @@ func TestPrimaryDeploymentOwnsSTUN(t *testing.T) {
 	args := strings.Fields(service.Exec)
 	i := slices.Index(args, "-stun-port")
 	if udp.Hostname != "stun.antistaticgame.com" || udp.Port != 3478 ||
-		i < 0 || i+1 >= len(args) || args[i+1] != strconv.Itoa(udp.Port) {
+		i < 0 || i+1 >= len(args) || args[i+1] != "{{udp_"+strconv.Itoa(udp.Port)+"}}" {
 		t.Fatalf("STUN listener and firewall declaration disagree: %+v", service)
 	}
 }

@@ -807,10 +807,8 @@ to that host. Allow UDP 3478 in the provider firewall as well as on the host.
    backup of each data directory. Stage the new binary on a private HTTP
    port with `-stun-port 0` while the old process owns UDP 3478. Follow the
    [proxy setup](#reverse-proxy-setup) and verify `/health` and `/events`.
-2. Give the STUN socket to **one** deployment. A separate beta service on
-   this host must use `-stun-port 0` and omit `public_udp`. Keep its existing
-   HTTP-only deployment pinned (for example, at `bd3cd0a`) until it has a
-   separate configuration.
+2. Give the STUN socket to **one** deployment. Deploy every other instance on
+   this host [without STUN](#several-instances-on-one-host).
    To replace the old primary, drain registrations, stop the 0.9 service
    and replace its manifest with main on the same deployment. Remove any
    separate legacy UDP declaration before activating the new owner.
@@ -824,6 +822,30 @@ to that host. Allow UDP 3478 in the provider firewall as well as on the host.
 4. If validation fails, pause new registrations and restore a known working
    **0.10** deployment. Verify UDP ownership again, especially when restoring
    an older HTTP-only build. Restarting clears lobbies, tickets and code leases.
+
+### Several instances on one host
+
+Only one process can own UDP 3478. Add `public-udp=off` to the deployment
+source of every instance except the owner:
+
+```bash
+--deploy mm0.example.com 'https://github.com/bluehexagons/antistatic-server.git#branch=main' \
+--deploy mm0-beta.example.com 'https://github.com/bluehexagons/antistatic-server.git#branch=main&public-udp=off'
+```
+
+The [manifest](basaltwater.json) then passes `-stun-port 0` to that instance
+and declares no public listener for it. Clients of both instances can use the
+owner's STUN responder. Each instance keeps its own HTTP port, data directory,
+lobbies and tickets.
+
+When using `--build-on`, add `--build-target-auto` the first time an instance
+changes this option so its saved grant is regenerated. To move STUN to another
+instance, deploy both with the option switched in one command.
+
+This needs a Basaltwater version that supports `{{udp_PORT}}`. Update the
+controller and any selected builder first; older versions reject the manifest.
+Revisions before this option, including `release/antistatic-0.9.125`, always
+start STUN and cannot use `public-udp=off`.
 
 ### Self-hosting for v0.9.125
 
@@ -859,7 +881,7 @@ automatic switch lasts until the client restarts.
 
 The included `basaltwater.json` selects an automatic HTTP port, checks
 `/health`, and persists reports in the managed service data directory.
-Review [STUN ownership](#switch-mm0-to-010) before deploying another instance.
+See [several instances on one host](#several-instances-on-one-host) before deploying another instance.
 
 Requires Go 1.27.5 or later, including the December 2026 security fixes.
 
