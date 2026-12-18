@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"html/template"
@@ -356,6 +357,9 @@ func serve(ctx context.Context, httpHandler http.Handler, mgr *autocert.Manager)
 	if stunPort > 0 {
 		var err error
 		stun, err = startStunServer(stunHost, stunPort)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return fmt.Errorf("STUN listen: %w (one process per host can own this UDP port; start the others with -stun-port 0)", err)
+		}
 		if err != nil {
 			return fmt.Errorf("STUN listen: %w", err)
 		}

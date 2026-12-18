@@ -74,6 +74,7 @@ func TestListenerStartupFailures(t *testing.T) {
 	port = 0
 	stunPort = udp.LocalAddr().(*net.UDPAddr).Port
 	check("STUN listen")
+	check("start the others with -stun-port 0")
 	stunPort = 0
 	useTLS, tlsCert = true, t.TempDir()+"/missing.crt"
 	check("load TLS key pair")
