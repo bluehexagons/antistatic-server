@@ -1159,8 +1159,10 @@ func (h *lobbyHandler) makeRoomForMatchmakingTicketLocked(now time.Time) {
 func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, token string, tags *matchmakingTagPair, registrationToken string, now time.Time) (*matchmakingResponse, int) {
 	h.ensureMatchmakingIndexesLocked()
 	key := matchmakingTicketKey(version, queue, ticketID)
-	ticket, ok := h.Tickets[key]
-	if !ok {
+	// A late DELETE must see the same ticket and metrics whether or not
+	// the periodic sweep already ran.
+	ticket := h.expireTicketLocked(h.Tickets[key], now)
+	if ticket == nil {
 		leaseConflict := false
 		if tags != nil {
 			leaseKey := matchmakingTagLeaseKey(version, tags.Self)

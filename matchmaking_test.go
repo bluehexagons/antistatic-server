@@ -1816,3 +1816,35 @@ func TestMatchmakingTagLeaseCountsStayAccurateAcrossExpiryAndMigration(t *testin
 		t.Fatalf("lastTagLeaseSweep = %v, want %v", h.lastTagLeaseSweep, afterExpiry)
 	}
 }
+
+func TestLateCancelExpiresWaitingTicketBeforeCountingCancellation(t *testing.T) {
+	for _, sweep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sweep=%v", sweep), func(t *testing.T) {
+			h := newTestLobbyHandler()
+			now := time.Unix(1000, 0)
+			pool := testPool("default")
+			register := func(at time.Time) (*matchmakingResponse, int) {
+				return h.refreshOrCreateMatchmakingTicketLocked("TicketA", pool, "198.51.100.10", 45860,
+					matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "proof", accountBinding{}, at)
+			}
+			first, status := register(now)
+			if status != http.StatusOK {
+				t.Fatalf("initial registration returned %d", status)
+			}
+			later := now.Add(h.Config.Timeouts.MatchmakingTicket.Duration())
+			if sweep {
+				h.cleanupMatchmakingLocked(later)
+			}
+			resp, status := h.cancelMatchmakingLocked(pool.CompatibilityID, pool.Queue, "TicketA", first.Token, nil, "", later)
+			if status != http.StatusNoContent || resp != nil {
+				t.Fatalf("late DELETE returned %d, want 204 with no ticket details", status)
+			}
+			if _, status := register(later); status != http.StatusConflict {
+				t.Fatalf("late registration retry returned %d, want 409", status)
+			}
+			if stats := h.Queues[pool]; stats.Expirations != 1 || stats.Cancellations != 0 {
+				t.Fatalf("late DELETE counted as a cancellation: %+v", stats)
+			}
+		})
+	}
+}
