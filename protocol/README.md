@@ -80,3 +80,7 @@ An incompatible client receives the structured `APIErrorResponse` JSON body;
 an insecure non-loopback request receives a plaintext HTTPS-required error.
 Consumers should select the representation from `Content-Type` rather than
 assuming one body shape from the status alone.
+
+## License
+
+[Apache License 2.0](../LICENSE).

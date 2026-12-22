@@ -171,12 +171,17 @@ func main() {
 	flag.StringVar(&stunHost, "stun-host", stunHost, "Host to bind the built-in STUN responder (default: dual-stack any-address)")
 	flag.IntVar(&stunPort, "stun-port", stunPort, "UDP port for the built-in STUN responder (0 disables; conventional value is 3478)")
 	flag.StringVar(&configPath, "config", configPath, "Optional JSON game profile (defaults to the bundled Antistatic profile)")
+	showLicenses := flag.Bool("licenses", false, "Print the licenses of the server and the code it includes, then exit")
 	flag.Parse()
 
 	if flag.NArg() > 0 {
 		// Parsing stopped here, so any flags after this one were ignored.
 		slog.Error("Unexpected argument; set boolean flags with -flag or -flag=value", "argument", flag.Arg(0))
 		os.Exit(2)
+	}
+	if *showLicenses {
+		fmt.Print(licenseText, "\n", thirdPartyNotices)
+		return
 	}
 	if err := validateServerPorts(port, tlsPort, stunPort); err != nil {
 		slog.Error("Invalid server port", "error", err)

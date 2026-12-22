@@ -118,6 +118,7 @@ Specifying a port using -tlsport will implicitly enable TLS.
 | `-stun-host`           | ""                          | Bind address for the built-in STUN responder (default: dual-stack any-address)            |
 | `-stun-port`           | 0                           | UDP port for the built-in STUN responder (0 disables; conventional value is 3478)         |
 | `-config`              | built-in Antistatic profile | Optional JSON game profile to overlay on the defaults                                     |
+| `-licenses`            | false                       | Print the licenses of the server and the code it includes, then exit                      |
 
 Boolean flags take no separate value: write `-nohttp` or `-nohttp=false`.
 Flag parsing stops at the first unexpected argument, so the server refuses to
@@ -974,3 +975,9 @@ go vet -p 2 ./...
 $env:CGO_ENABLED = '0'
 go build -p 2 ./...
 ```
+
+## License
+
+[Apache License 2.0](LICENSE). The binary also includes code under the licenses
+in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt);
+`antistatic-server -licenses` prints them all.
