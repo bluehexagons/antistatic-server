@@ -940,9 +940,9 @@ npm ci
 ./scripts/check.sh
 ```
 
-The gate validates generated protocol declarations, lint and formatting, Go
-race tests, `go vet`, and a CGO-disabled build. Use the narrower commands below
-while iterating.
+The gate validates generated protocol declarations, lint, JavaScript and Go
+formatting, Go race tests, `go vet`, and a CGO-disabled build. Use the narrower
+commands below while iterating.
 
 ```bash
 go build -o antistatic-server .

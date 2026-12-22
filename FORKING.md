@@ -87,10 +87,7 @@ aliases, so rename them directly instead of accepting both forms indefinitely.
 Run the server checks:
 
 ```sh
-go test ./...
-go test -race ./...
-go vet ./...
-npm run check
+./scripts/check.sh
 npm pack --dry-run
 ```
 
