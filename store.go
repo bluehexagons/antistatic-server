@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,7 +22,7 @@ const (
 	storeTimePrecision = 15 * time.Minute
 	maxStoreFileBytes  = 64 << 20
 	maxStoreReadBytes  = maxStoreFileBytes
-	maxStoreLineBytes  = 16 << 10
+	maxStoreLineBytes  = 32 << 10
 	maxStoreRecords    = 10000
 	storeTrimBatchSize = 1000
 	netplayQueueSize   = 64
@@ -327,16 +328,25 @@ func (s *reportStore) restoreEventID(collection storeCollection, eventID string)
 	return eventID
 }
 
+// newStoreEncoder writes one record per line. Records are only read back as
+// JSON, so skip HTML escaping: it turns every <, > and & into six bytes, which
+// could push an accepted report past maxStoreLineBytes.
+func newStoreEncoder(w io.Writer) *json.Encoder {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	return encoder
+}
+
 func (s *reportStore) appendJSONLocked(collection storeCollection, record any) error {
 	if !s.enabled[collection] {
 		return errCollectionDisabled
 	}
 	digests := make(map[string]string, 1)
-	line, err := json.Marshal(s.recordForStorage(collection, record, digests))
-	if err != nil {
+	var line bytes.Buffer
+	if err := newStoreEncoder(&line).Encode(s.recordForStorage(collection, record, digests)); err != nil {
 		return err
 	}
-	if len(line)+1 > maxStoreLineBytes {
+	if line.Len() > maxStoreLineBytes {
 		return errors.New("stored record is too large")
 	}
 	path := s.collectionPath(collection)
@@ -349,7 +359,7 @@ func (s *reportStore) appendJSONLocked(collection storeCollection, record any) e
 	if err != nil {
 		return err
 	}
-	if info.Size()+int64(len(line)+1) > maxStoreFileBytes {
+	if info.Size()+int64(line.Len()) > maxStoreFileBytes {
 		if err := s.compactCollectionLocked(collection, s.now()); err != nil {
 			return err
 		}
@@ -357,7 +367,7 @@ func (s *reportStore) appendJSONLocked(collection storeCollection, record any) e
 		if err != nil {
 			return err
 		}
-		if info.Size()+int64(len(line)+1) > maxStoreFileBytes {
+		if info.Size()+int64(line.Len()) > maxStoreFileBytes {
 			return errStoreFull
 		}
 	}
@@ -368,9 +378,8 @@ func (s *reportStore) appendJSONLocked(collection storeCollection, record any) e
 		return err
 	}
 	defer file.Close()
-	payload := append(line, '\n')
-	written, writeErr := file.Write(payload)
-	if writeErr != nil || written != len(payload) {
+	written, writeErr := file.Write(line.Bytes())
+	if writeErr != nil || written != line.Len() {
 		if writeErr == nil {
 			writeErr = io.ErrShortWrite
 		}
@@ -691,7 +700,7 @@ func writeCompactedLocked[T any](s *reportStore, collection storeCollection, rec
 		}
 	}()
 	writer := bufio.NewWriter(temp)
-	encoder := json.NewEncoder(writer)
+	encoder := newStoreEncoder(writer)
 	digests := make(map[string]string, len(records))
 	for _, record := range records {
 		if err := encoder.Encode(s.recordForStorage(collection, record, digests)); err != nil {

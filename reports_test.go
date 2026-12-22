@@ -3,9 +3,11 @@ package main
 import (
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,6 +295,65 @@ func TestReportEndpointsRateLimitIPv6ByPrefix(t *testing.T) {
 		test.handler(recorder, request)
 		if recorder.Code != test.want {
 			t.Fatalf("%s status = %d, want %d: %s", test.name, recorder.Code, test.want, recorder.Body.String())
+		}
+	}
+}
+
+// Anything the request limits accept must also fit in the store. Otherwise the
+// client is told to retry a report that can never be saved.
+func TestLargestAcceptedReportsAreStored(t *testing.T) {
+	dir := t.TempDir()
+	store, err := newReportStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := reportTestHandler(t, store)
+	post := func(path, body string) {
+		t.Helper()
+		if len(body) > maxRequestBytes {
+			t.Fatalf("%s test body is %d bytes, over the request limit", path, len(body))
+		}
+		request := httptest.NewRequest(http.MethodPost, apiPrefix+path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.RemoteAddr = "198.51.100.10:1234"
+		request.TLS = &tls.ConnectionState{}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusCreated {
+			t.Fatalf("%s status = %d: %s", path, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	symbols := slices.Repeat([]string{strings.Repeat("<", 120)}, 48)
+	post("/reports/crash", `{"client_version":"1.2.3","compatibility_id":"antistatic-v1","event_id":"random-event-id-6001","platform":"linux","arch":"amd64","reason_code":"segfault","symbols":["`+strings.Join(symbols, `","`)+`"]}`)
+
+	// The decoder turns each invalid byte into a three-byte replacement
+	// character, and the encoder writes each three-byte line separator as six.
+	// Both together grow a feedback body further than any other valid text.
+	feedback := []string{
+		strings.Repeat("<", 6000),
+		strings.Repeat("\u2028", 1950) + strings.Repeat("\xff", 4050),
+	}
+	for i, body := range feedback {
+		post("/reports/feedback", fmt.Sprintf(`{"client_version":"1.2.3","compatibility_id":"antistatic-v1","event_id":"random-event-id-610%d","category":"bug","subject":"Subject","body":"%s"}`, i, body))
+	}
+
+	// Startup compaction rewrites every retained record.
+	reopened, err := newReportStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crashes, err := reopened.crashes()
+	if err != nil || len(crashes) != 1 || !slices.Equal(crashes[0].Symbols, symbols) {
+		t.Fatalf("reopened crashes = %#v, %v", crashes, err)
+	}
+	records, err := reopened.feedback()
+	if err != nil || len(records) != len(feedback) {
+		t.Fatalf("reopened feedback count = %d, %v, want %d", len(records), err, len(feedback))
+	}
+	for i, body := range feedback {
+		if records[i].Body != string([]rune(body)) {
+			t.Fatalf("feedback %d changed in storage", i)
 		}
 	}
 }
