@@ -307,7 +307,7 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 
 	handler := newTestLobbyHandler()
 	handler.Store = store
-	handler.LastStoreCompaction = now.Add(-storeCompactionInterval + time.Hour)
+	handler.nextStoreCompaction = now.Add(tickInterval)
 	handler.maintainAt(now)
 	data, err := os.ReadFile(store.collectionPath(crashCollection))
 	if err != nil {
@@ -317,8 +317,11 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 		t.Fatal("maintenance compacted before the daily interval elapsed")
 	}
 
-	handler.LastStoreCompaction = now.Add(-storeCompactionInterval)
+	now = now.Add(tickInterval)
 	handler.maintainAt(now)
+	if want := now.Add(storeCompactionInterval); !handler.nextStoreCompaction.Equal(want) {
+		t.Fatalf("next compaction = %v, want %v", handler.nextStoreCompaction, want)
+	}
 	data, err = os.ReadFile(store.collectionPath(crashCollection))
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +331,7 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 	}
 }
 
-func TestMaintenanceCompactionFailureRetriesNextTick(t *testing.T) {
+func TestMaintenanceCompactionFailureBacksOff(t *testing.T) {
 	store, err := newReportStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -336,15 +339,14 @@ func TestMaintenanceCompactionFailureRetriesNextTick(t *testing.T) {
 	handler := newTestLobbyHandler()
 	handler.Store = store
 	now := roundedStoreTime(time.Now())
-	previous := now.Add(-storeCompactionInterval)
-	handler.LastStoreCompaction = previous
 	missingPath := store.collectionPath(performanceCollection)
 	if err := os.Remove(missingPath); err != nil {
 		t.Fatal(err)
 	}
 	handler.maintainAt(now)
-	if !handler.LastStoreCompaction.Equal(previous) {
-		t.Fatalf("failed compaction advanced timestamp to %v, want %v", handler.LastStoreCompaction, previous)
+	retryAt := now.Add(storeCompactionRetryInterval)
+	if !handler.nextStoreCompaction.Equal(retryAt) {
+		t.Fatalf("next compaction after a failure = %v, want %v", handler.nextStoreCompaction, retryAt)
 	}
 	file, err := os.OpenFile(missingPath, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -353,10 +355,14 @@ func TestMaintenanceCompactionFailureRetriesNextTick(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	retryAt := now.Add(tickInterval)
+	// Sweeps continue in the meantime without rewriting a possibly full disk.
+	handler.maintainAt(now.Add(tickInterval))
+	if !handler.nextStoreCompaction.Equal(retryAt) {
+		t.Fatalf("compaction was retried after one tick; next = %v", handler.nextStoreCompaction)
+	}
 	handler.maintainAt(retryAt)
-	if !handler.LastStoreCompaction.Equal(retryAt) {
-		t.Fatalf("successful retry timestamp = %v, want %v", handler.LastStoreCompaction, retryAt)
+	if want := retryAt.Add(storeCompactionInterval); !handler.nextStoreCompaction.Equal(want) {
+		t.Fatalf("next compaction after the retry = %v, want %v", handler.nextStoreCompaction, want)
 	}
 }
 

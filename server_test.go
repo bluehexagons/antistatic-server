@@ -573,6 +573,42 @@ func TestLobbyDeleteRequiresMemberToken(t *testing.T) {
 	}
 }
 
+func TestMaintainSweepsExpiredStateUntilStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
+		h.Maintain()
+		h.Maintain() // Only one sweeper may run.
+		join := func() {
+			t.Helper()
+			lobby := serveLobbyRequest(h, http.MethodPut, "/0.9.5/lobby/ABC123/45860", "198.51.100.10:32000")
+			ticket := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000",
+				matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
+			if lobby.Code != http.StatusOK || ticket.Code != http.StatusOK {
+				t.Fatalf("join returned %d and %d", lobby.Code, ticket.Code)
+			}
+		}
+		counts := func() (int, int) {
+			health := h.healthResponse()
+			return health.LobbyCount, health.TicketCount
+		}
+
+		join()
+		time.Sleep(30*time.Second + tickInterval)
+		synctest.Wait()
+		if lobbies, tickets := counts(); lobbies != 0 || tickets != 0 {
+			t.Fatalf("%d lobbies and %d tickets outlived their timeout by a full tick", lobbies, tickets)
+		}
+
+		join()
+		h.Stop()
+		h.Stop()
+		time.Sleep(10 * tickInterval)
+		if lobbies, tickets := counts(); lobbies != 1 || tickets != 1 {
+			t.Fatalf("stopped maintenance still swept: %d lobbies, %d tickets", lobbies, tickets)
+		}
+	})
+}
+
 // A client may outlive its membership timeout, for example while suspended.
 // What it is told must not depend on whether a sweep ran in between.
 func TestExpiredLobbyBehavesTheSameBeforeAndAfterSweep(t *testing.T) {

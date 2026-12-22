@@ -330,7 +330,7 @@ type lobbyHandler struct {
 	MaintainWG           sync.WaitGroup
 	Store                *reportStore
 	Accounts             *accountAPI
-	LastStoreCompaction  time.Time
+	nextStoreCompaction  time.Time
 }
 
 func newLobbyHandler(config Config) *lobbyHandler {
@@ -484,14 +484,15 @@ func (h *lobbyHandler) sweepExpired(now time.Time) {
 
 func (h *lobbyHandler) maintainAt(now time.Time) {
 	h.sweepExpired(now)
-	if h.Store == nil || (!h.LastStoreCompaction.IsZero() && now.Sub(h.LastStoreCompaction) < storeCompactionInterval) {
+	if h.Store == nil || now.Before(h.nextStoreCompaction) {
 		return
 	}
 	if err := h.Store.Compact(now); err != nil {
 		slog.Error("Periodic report compaction failed", "error", err)
+		h.nextStoreCompaction = now.Add(storeCompactionRetryInterval)
 		return
 	}
-	h.LastStoreCompaction = now
+	h.nextStoreCompaction = now.Add(storeCompactionInterval)
 }
 
 func (h *lobbyHandler) Stop() {
@@ -556,8 +557,11 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-const tickInterval = 5 * time.Minute
+// tickInterval bounds how long expired state, and any addresses in it, outlives
+// its deadline. Sweeping completely full tables takes about 25 ms.
+const tickInterval = 30 * time.Second
 const storeCompactionInterval = 24 * time.Hour
+const storeCompactionRetryInterval = 5 * time.Minute
 
 type lobbyCheckInBody struct {
 	clientIdentity
