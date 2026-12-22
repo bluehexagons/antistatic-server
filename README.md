@@ -844,33 +844,28 @@ docker run -p 80:80 -p 443:443 -v antistatic-certs:/certs antistatic-server -aut
 
 ## Primary and fallback deployments
 
-### Switch mm0 to 0.10
+### Official deployment
 
-Use [the main deployment manifest](basaltwater.json) for
-`mm0.antistaticgame.com`. It runs the built-in `antistatic-v1` profile on
-loopback, trusts the local proxy, and owns the public STUN socket on UDP 3478.
-The hostname `stun.antistaticgame.com` needs DNS-only A/AAAA records pointing
-to that host. Allow UDP 3478 in the provider firewall as well as on the host.
+[The deployment manifest](basaltwater.json) runs `mm0.antistaticgame.com`. It
+serves the built-in `antistatic-v1` profile on loopback, trusts the local proxy,
+and owns the public STUN socket on UDP 3478. The hostname
+`stun.antistaticgame.com` needs DNS-only A/AAAA records pointing to that host.
+Allow UDP 3478 in the provider firewall as well as on the host.
 
-1. Record the current deployments, routes and report directories. Keep a
-   backup of each data directory. Stage the new binary on a private HTTP
-   port with `-stun-port 0` while the old process owns UDP 3478. Follow the
+To update it:
+
+1. Record the current deployment and back up its data directory. To try the new
+   binary beside it, use a private HTTP port, another data directory and
+   `-stun-port 0`, since the running process owns UDP 3478. Follow the
    [proxy setup](#reverse-proxy-setup) and verify `/health` and `/events`.
-2. Give the STUN socket to **one** deployment. Deploy every other instance on
-   this host [without STUN](#several-instances-on-one-host).
-   To replace the old primary, drain registrations, stop the 0.9 service
-   and replace its manifest with main on the same deployment. Remove any
-   separate legacy UDP declaration before activating the new owner.
-   A failed bind prevents startup. Check service logs before opening traffic.
-3. Route both IP families to the new primary. Verify the expected build in
-   `https://mm0.antistaticgame.com/health` and exercise the public UDP
-   responder from another network. Restart clients that switched to beta.
-   With two matching 0.10 clients using default settings, test lobby
-   registration and removal, Quick Play, Match by Code, Results and rematch.
-   Confirm that a legacy lobby request returns 404.
-4. If validation fails, pause new registrations and restore a known working
-   **0.10** deployment. Verify UDP ownership again, especially when restoring
-   an older HTTP-only build. Restarting clears lobbies, tickets and code leases.
+2. Deploy, and check the service logs: a failed STUN bind prevents startup.
+   Restarting clears lobbies, tickets and code leases.
+3. Verify the expected build in `https://mm0.antistaticgame.com/health` and
+   exercise the public UDP responder from another network. With two matching
+   clients using default settings, test lobby registration and removal, Quick
+   Play, Match by Code, Results and rematch.
+4. If validation fails, pause new registrations and restore the previous
+   deployment. Verify UDP ownership again.
 
 ### Several instances on one host
 
@@ -898,8 +893,8 @@ start STUN and cannot use `public-udp=off`.
 
 ### Self-hosting for v0.9.125
 
-The switch ends official 0.9 matchmaking and lobby service. To run a private
-server for that game version, use the
+The official servers no longer serve 0.9. To run a private server for that game
+version, use the
 [`release/antistatic-0.9.125` branch](https://github.com/bluehexagons/antistatic-server/tree/release/antistatic-0.9.125)
 and its build and TLS instructions. Use your own hostname and set
 `ANTISTATIC_SERVER_URL` to the same HTTPS origin on both clients before
