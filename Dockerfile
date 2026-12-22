@@ -11,7 +11,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.buildVer
 
 FROM alpine:3.24.4
 
-RUN apk --no-cache add ca-certificates
+# The Alpine base includes ca-certificates-bundle for outbound HTTPS.
+RUN test -s /etc/ssl/certs/ca-certificates.crt
 RUN addgroup -S antistatic && adduser -S -G antistatic antistatic && mkdir -p /data /certs /app/certs && chown antistatic:antistatic /data /certs /app/certs
 
 WORKDIR /app

@@ -47,6 +47,37 @@ jobs:
       - name: Run validation
         run: ./scripts/check.sh
 
+  container:
+    name: Container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --build-arg BUILD_VERSION="$GITHUB_SHA" -t antistatic-server .
+
+      # The default HTTP port also needs the image's port-binding capability.
+      - name: Start server and check health
+        run: |
+          docker run --detach --name server --publish 127.0.0.1:18080:80 antistatic-server
+          curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-all-errors \
+            --output health.json http://127.0.0.1:18080/health
+          grep --fixed-strings "\"version\":\"$GITHUB_SHA\"" health.json
+
+      - name: Stop server
+        run: |
+          docker stop server
+          test "$(docker inspect --format '{{.State.ExitCode}}' server)" = 0
+
+      - name: Show server logs
+        if: failure()
+        run: docker logs server
+
   # Releases include a Windows binary, and report files, sockets, and shutdown
   # behave differently there.
   windows:
