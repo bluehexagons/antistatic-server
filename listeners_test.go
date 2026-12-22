@@ -3,13 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -83,29 +85,83 @@ func TestListenerStartupFailures(t *testing.T) {
 	check("no listeners enabled")
 }
 
+type logRecord struct{ Level, Msg, Addr string }
+
+// logSink collects the structured log in place of the process's logger.
+type logSink struct {
+	mu      sync.Mutex
+	records []logRecord
+}
+
+func captureLog(t *testing.T) *logSink {
+	t.Helper()
+	logger, output, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+	sink := &logSink{}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(sink, nil)))
+	return sink
+}
+
+func (s *logSink) Write(line []byte) (int, error) {
+	var record logRecord
+	if err := json.Unmarshal(line, &record); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, record)
+	return len(line), nil
+}
+
+// await returns the first record whose message starts with prefix.
+func (s *logSink) await(t *testing.T, prefix string) logRecord {
+	t.Helper()
+	var found logRecord
+	waitForTestCondition(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		i := slices.IndexFunc(s.records, func(record logRecord) bool { return strings.HasPrefix(record.Msg, prefix) })
+		if i >= 0 {
+			found = s.records[i]
+		}
+		return i >= 0
+	})
+	return found
+}
+
+// startServer serves a handler over HTTP on a free port until ctx ends, then
+// reports the result of serve.
+func startServer(t *testing.T, ctx context.Context, handler http.Handler) (string, *logSink, <-chan error) {
+	t.Helper()
+	oldHost, oldPort := host, port
+	host, port = "127.0.0.1", 0
+	ctx, cancel := context.WithCancel(ctx)
+	logs := captureLog(t)
+	stopped := make(chan error, 1)
+	var running sync.WaitGroup
+	running.Go(func() { stopped <- serve(ctx, handler, nil) })
+	t.Cleanup(func() {
+		cancel()
+		running.Wait()
+		host, port = oldHost, oldPort
+	})
+	return "http://" + logs.await(t, "HTTP listening").Addr, logs, stopped
+}
+
 // The deployment starts a replacement only after this process exits, so a
 // parked long poll must not hold up shutdown.
 func TestServeShutdownReleasesParkedPolls(t *testing.T) {
-	oldHost, oldPort := host, port
-	t.Cleanup(func() { host, port = oldHost, oldPort })
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, port = "127.0.0.1", listener.Addr().(*net.TCPAddr).Port
-	origin := "http://" + listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	limiter := newRateLimiter(1000, 1000, time.Minute)
 	defer limiter.Stop()
 	lobby := newLobbyHandler(DefaultConfig())
 	lobby.stopping = ctx.Done()
-	stopped := make(chan error, 1)
-	go func() { stopped <- serve(ctx, newHTTPHandler(lobby, limiter), nil) }()
+	origin, _, stopped := startServer(t, ctx, newHTTPHandler(lobby, limiter))
 
 	type result struct {
 		status string
@@ -114,24 +170,17 @@ func TestServeShutdownReleasesParkedPolls(t *testing.T) {
 	polled := make(chan result, 1)
 	go func() {
 		const body = `{"client_version":"1.0.0","compatibility_id":"antistatic-v1","queue":"default","port":45860,"metadata":{"character":"Carbon"}}`
-		for {
-			request, _ := http.NewRequest(http.MethodPut, origin+apiPrefix+"/matchmaking/TicketA?wait=10", strings.NewReader(body))
-			request.Header.Set("Content-Type", "application/json")
-			response, err := http.DefaultClient.Do(request)
-			if dial, ok := errors.AsType[*net.OpError](err); ok && dial.Op == "dial" && ctx.Err() == nil {
-				time.Sleep(time.Millisecond) // The listener is not up yet.
-				continue
-			}
-			if err != nil {
-				polled <- result{err: err}
-				return
-			}
-			defer response.Body.Close()
-			var ticket matchmakingResponse
-			err = json.NewDecoder(response.Body).Decode(&ticket)
-			polled <- result{ticket.Status, err}
+		request, _ := http.NewRequest(http.MethodPut, origin+apiPrefix+"/matchmaking/TicketA?wait=10", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			polled <- result{err: err}
 			return
 		}
+		defer response.Body.Close()
+		var ticket matchmakingResponse
+		err = json.NewDecoder(response.Body).Decode(&ticket)
+		polled <- result{ticket.Status, err}
 	}()
 	waitForTestCondition(t, func() bool { return lobby.healthResponse().TicketCount == 1 })
 
@@ -146,5 +195,58 @@ func TestServeShutdownReleasesParkedPolls(t *testing.T) {
 	}
 	if got := <-polled; got.err != nil || got.status != "waiting" {
 		t.Fatalf("parked poll ended with %q, %v; want its waiting ticket", got.status, got.err)
+	}
+}
+
+func TestServeBoundsRequestHeaders(t *testing.T) {
+	// Shutdown would otherwise wait out net/http's pause after it sends a 431.
+	oldTimeout := shutdownTimeout
+	t.Cleanup(func() { shutdownTimeout = oldTimeout })
+	shutdownTimeout = 0
+	origin, _, _ := startServer(t, t.Context(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for size, want := range map[int]int{
+		maxHeaderBytes / 2: http.StatusNoContent,
+		maxHeaderBytes * 2: http.StatusRequestHeaderFieldsTooLarge,
+	} {
+		request, err := http.NewRequest(http.MethodGet, origin, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-Padding", strings.Repeat("a", size))
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("%d-byte header returned %d, want %d", size, response.StatusCode, want)
+		}
+	}
+}
+
+func TestServerLogOmitsPeerAddresses(t *testing.T) {
+	origin, logs, _ := startServer(t, t.Context(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("handler failed")
+	}))
+	if response, err := http.Get(origin); err == nil {
+		response.Body.Close()
+		t.Fatalf("panicking handler returned %d", response.StatusCode)
+	}
+	record := logs.await(t, "http: panic serving")
+	if want := "http: panic serving [address]: handler failed"; record.Level != "ERROR" || !strings.HasPrefix(record.Msg, want) {
+		t.Errorf("panic logged at %s as %q, want ERROR %q", record.Level, record.Msg, want)
+	}
+
+	logger := log.New(httpErrorLog{}, "", 0)
+	for message, want := range map[string]string{
+		"http: TLS handshake error from 203.0.113.7:51514: EOF":                                                       "http: TLS handshake error from [address]: EOF",
+		"http2: server connection error from [2001:db8::7]:443: read tcp [::1]:443->[2001:db8::7]:51514: i/o timeout": "http2: server connection error from [address]: read tcp [address]->[address]: i/o timeout",
+		"http2: panic serving [fe80::7%eth0]:51514: boom":                                                             "http2: panic serving [address]: boom",
+		"http: Accept error: accept tcp [::]:80: too many open files; retrying in 5ms":                                "http: Accept error: accept tcp [address]: too many open files; retrying in 5ms",
+	} {
+		logger.Print(message)
+		logs.await(t, want)
 	}
 }

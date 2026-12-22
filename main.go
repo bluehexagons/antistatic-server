@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -8,11 +9,13 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,10 +153,7 @@ func serveHealthHTML(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request
 }
 
 func main() {
-	slogLevel := &slog.LevelVar{}
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slogLevel,
-	})))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
 	flag.StringVar(&host, "host", host, "HTTP host to listen on")
 	flag.StringVar(&tlsHost, "tlshost", tlsHost, "TLS host to listen on")
@@ -175,6 +175,11 @@ func main() {
 	flag.StringVar(&configPath, "config", configPath, "Optional JSON game profile (defaults to the bundled Antistatic profile)")
 	flag.Parse()
 
+	if flag.NArg() > 0 {
+		// Parsing stopped here, so any flags after this one were ignored.
+		slog.Error("Unexpected argument; set boolean flags with -flag or -flag=value", "argument", flag.Arg(0))
+		os.Exit(2)
+	}
 	if err := validateServerPorts(port, tlsPort, stunPort); err != nil {
 		slog.Error("Invalid server port", "error", err)
 		os.Exit(2)
@@ -273,6 +278,22 @@ func acmeHTTPHandler(mgr *autocert.Manager, domain string) http.Handler {
 	})))
 }
 
+// httpErrorLog adds net/http's own messages to the structured log without the
+// peer addresses they mention. Most are scanners failing the TLS handshake.
+type httpErrorLog struct{}
+
+var peerAddress = regexp.MustCompile(`(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+(%[^\]]*)?\]):\d+`)
+
+func (httpErrorLog) Write(message []byte) (int, error) {
+	level := slog.LevelInfo
+	if bytes.Contains(message, []byte("panic serving")) {
+		level = slog.LevelError
+	}
+	redacted := peerAddress.ReplaceAll(bytes.TrimSpace(message), []byte("[address]"))
+	slog.Log(context.Background(), level, string(redacted))
+	return len(message), nil
+}
+
 // Bind every configured socket before serving /health. In particular, an
 // old deployment may still own the UDP port while the new HTTP port is free.
 func serve(ctx context.Context, httpHandler http.Handler, mgr *autocert.Manager) error {
@@ -294,7 +315,9 @@ func serve(ctx context.Context, httpHandler http.Handler, mgr *autocert.Manager)
 			WriteTimeout:      writeTimeout,
 			IdleTimeout:       idleTimeout,
 			ReadHeaderTimeout: 5 * time.Second,
+			MaxHeaderBytes:    maxHeaderBytes,
 			TLSConfig:         config,
+			ErrorLog:          log.New(httpErrorLog{}, "", 0),
 		}
 		endpoints = append(endpoints, endpoint{name, srv, ln})
 		return nil

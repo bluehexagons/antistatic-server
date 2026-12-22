@@ -107,13 +107,17 @@ Specifying a port using -tlsport will implicitly enable TLS.
 | `-autocert-cache`      | certs                       | Cache directory for autocert certificates                                                 |
 | `-nohttp`              | false                       | Disables the application HTTP listener (autocert still serves ACME challenges on port 80) |
 | `-read-timeout`        | 15s                         | HTTP read timeout                                                                         |
-| `-write-timeout`       | 15s                         | HTTP write timeout                                                                        |
+| `-write-timeout`       | 15s                         | HTTP write timeout; keep it above the 10-second long-poll limit                           |
 | `-idle-timeout`        | 60s                         | HTTP idle timeout                                                                         |
 | `-trust-proxy`         | false                       | Trust X-Forwarded-For and X-Real-IP headers                                               |
 | `-trusted-proxy-cidrs` | ""                          | Comma-separated CIDR allowlist for trusted reverse proxies                                |
 | `-stun-host`           | ""                          | Bind address for the built-in STUN responder (default: dual-stack any-address)            |
 | `-stun-port`           | 0                           | UDP port for the built-in STUN responder (0 disables; conventional value is 3478)         |
 | `-config`              | built-in Antistatic profile | Optional JSON game profile to overlay on the defaults                                     |
+
+Boolean flags take no separate value: write `-nohttp` or `-nohttp=false`.
+Flag parsing stops at the first unexpected argument, so the server refuses to
+start rather than ignore the flags after it.
 
 ### Operational limits
 
@@ -123,6 +127,7 @@ To keep memory and CPU bounded under abusive traffic, the server enforces fixed 
 | ----------------------------------------- | --------- |
 | URL path length                           | 512 bytes |
 | Request body size                         | 10 KiB    |
+| Request header size                       | 32 KiB    |
 | Tracked rate-limit clients                | 65,536    |
 | Active lobbies                            | 10,000    |
 | Members per lobby                         | 128       |
@@ -752,7 +757,8 @@ The server uses structured JSON logging via `log/slog`. Example log output:
 ```
 
 Request logs deliberately omit addresses, tokens, lobby/ticket identifiers,
-request bodies, and report contents.
+request bodies, and report contents. Messages from Go's HTTP server, such as
+failed TLS handshakes, have the peer address replaced with `[address]`.
 
 ## Docker
 

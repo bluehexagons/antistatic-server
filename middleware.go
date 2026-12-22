@@ -23,6 +23,7 @@ const rateLimiterShardCount = 64
 const maxRateLimitClients = 65536
 const maxRateLimitClientsPerShard = maxRateLimitClients / rateLimiterShardCount
 const maxRequestBytes = 10 << 10
+const maxHeaderBytes = 32 << 10
 
 var trustedProxyRanges []*net.IPNet
 
