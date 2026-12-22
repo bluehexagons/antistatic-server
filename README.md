@@ -931,6 +931,13 @@ additional context, add `-count=1 -v -run '^TestName$'` to rerun the failing
 test without the result cache. Use `-json` and redirect to ignored
 `local-artifacts/tests.json` when retaining events and durations for analysis.
 
+`TestMatchmakingSimulation` replays a few random histories. After changing
+matchmaking state, search more of them; a failure names its seed:
+
+```bash
+go test -run TestMatchmakingSimulation . -simulation-seeds 1000
+```
+
 On Windows x64, run the same checks from a full checkout in PowerShell. Use a
 shell with Clang and the Windows SDK available for the race tests.
 
