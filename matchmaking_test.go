@@ -494,9 +494,8 @@ func TestMatchmakingCapacityIgnoresExpiredMatchReportTickets(t *testing.T) {
 	now := time.Now()
 	h.Mu.Lock()
 	for i := range maxMatchmakingTickets {
-		id := fmt.Sprintf("Report%d", i)
-		h.Tickets[matchmakingTicketKey("0.9.5", "default", id)] = &MatchmakingTicket{
-			ID:        id,
+		ticket := &MatchmakingTicket{
+			ID:        fmt.Sprintf("Report%d", i),
 			Version:   "0.9.5",
 			Queue:     "default",
 			Token:     fmt.Sprintf("token-%d", i),
@@ -504,6 +503,8 @@ func TestMatchmakingCapacityIgnoresExpiredMatchReportTickets(t *testing.T) {
 			CreatedAt: now,
 			CheckedIn: now,
 		}
+		h.Tickets[matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID)] = ticket
+		h.retainForReportsLocked(ticket)
 	}
 	h.Mu.Unlock()
 

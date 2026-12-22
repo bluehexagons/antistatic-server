@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/list"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -311,6 +312,7 @@ type lobbyHandler struct {
 	Lobbies              map[string]*Lobby
 	lastLobbySweep       time.Time
 	Tickets              map[string]*MatchmakingTicket
+	reportTickets        list.List // Report-only tickets, longest retained first.
 	Waiting              map[matchmakingPool]map[string]*MatchmakingTicket
 	Matches              map[string]*Match
 	Queues               map[matchmakingPool]*MatchmakingQueue

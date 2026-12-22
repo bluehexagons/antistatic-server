@@ -212,6 +212,7 @@ func TestReportTicketStorageRemainsBounded(t *testing.T) {
 		ticket := &MatchmakingTicket{ID: fmt.Sprintf("Retained%d", i), Version: "0.9.5", Queue: "default",
 			Token: "report-token", MatchedID: "finished-match", CheckedIn: now.Add(-time.Second)}
 		h.Tickets[matchmakingTicketKey(ticket.Version, ticket.Queue, ticket.ID)] = ticket
+		h.retainForReportsLocked(ticket)
 	}
 	for i := range 4 {
 		first, status := h.refreshOrCreateMatchmakingTicketLocked(fmt.Sprintf("First%d", i), testPool("default"),
@@ -233,6 +234,13 @@ func TestReportTicketStorageRemainsBounded(t *testing.T) {
 		// The peer keeps its authenticated report after cancellation.
 		if _, status := h.matchmakingStateLocked("0.9.5", "default", second.Ticket, second.Token, now); status != http.StatusOK {
 			t.Fatalf("recent report ticket was evicted: %d", status)
+		}
+	}
+	// Each round found the store full once and evicted the oldest ticket.
+	for i := range 8 {
+		id := fmt.Sprintf("Retained%d", i)
+		if got := h.Tickets[matchmakingTicketKey("0.9.5", "default", id)] != nil; got != (i >= 4) {
+			t.Fatalf("%s retained = %v after four evictions", id, got)
 		}
 	}
 }

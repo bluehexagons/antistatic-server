@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -58,6 +59,7 @@ type MatchmakingTicket struct {
 	endpointCheckIns      endpointCheckIns
 	account               accountBinding
 	accountMatchPublished bool
+	reportEntry           *list.Element
 }
 
 // Admission reserves a slot so cancellation never needs to evict another
@@ -481,10 +483,17 @@ func (h *lobbyHandler) retireMatchLocked(matchID string, match *Match) {
 	for _, player := range match.Players {
 		if ticket := h.Tickets[matchmakingTicketKey(match.Version, match.Queue, player.TicketID)]; ticket != nil {
 			ticket.notifyStateChangedLocked()
-			ticket.scrubForReportRetention()
+			h.retainForReportsLocked(ticket)
 		}
 	}
 	delete(h.Matches, matchID)
+}
+
+// retainForReportsLocked keeps a ticket only so its player can still report how
+// the match went.
+func (h *lobbyHandler) retainForReportsLocked(ticket *MatchmakingTicket) {
+	ticket.scrubForReportRetention()
+	ticket.reportEntry = h.reportTickets.PushBack(ticket)
 }
 
 func (h *lobbyHandler) adjustTagLeaseCountLocked(ownerIP string, delta int) {
@@ -583,28 +592,14 @@ func (h *lobbyHandler) matchmakingTicketResponseLocked(status string, ticket *Ma
 // reports after their match has expired. Those records still need storage, but
 // must not consume capacity for new matchmaking sessions.
 func (h *lobbyHandler) activeMatchmakingTicketCountLocked() int {
-	count := 0
-	for _, ticket := range h.Tickets {
-		if ticket.MatchedID == "" {
-			count++
-			continue
-		}
-		if _, ok := h.Matches[ticket.MatchedID]; ok {
-			count++
-		}
-	}
-	return count
-}
-
-func (h *lobbyHandler) atActiveMatchmakingTicketCapacityLocked() bool {
-	return len(h.Tickets) >= maxMatchmakingTickets && h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets
+	return len(h.Tickets) - h.reportTickets.Len()
 }
 
 func (h *lobbyHandler) matchmakingAdmissionFullLocked(needsGeneration bool, now time.Time) bool {
 	atCapacity := func() bool {
 		return len(h.Matches) >= maxMatchmakingMatches ||
 			(needsGeneration && len(h.Generations) >= maxMatchmakingGenerations) ||
-			h.atActiveMatchmakingTicketCapacityLocked()
+			h.activeMatchmakingTicketCountLocked() >= maxMatchmakingTickets
 	}
 	if !atCapacity() {
 		return false
@@ -1143,22 +1138,14 @@ func (h *lobbyHandler) makeRoomForMatchmakingTicketLocked(now time.Time) {
 		h.cleanupMatchmakingLocked(now)
 	}
 	for len(h.Tickets) >= maxStoredMatchmakingTickets {
-		var oldest *MatchmakingTicket
-		for _, ticket := range h.Tickets {
-			if ticket.MatchedID == "" || h.Matches[ticket.MatchedID] != nil {
-				continue
-			}
-			if oldest == nil || ticket.CheckedIn.Before(oldest.CheckedIn) ||
-				(ticket.CheckedIn.Equal(oldest.CheckedIn) && ticket.ID < oldest.ID) {
-				oldest = ticket
-			}
-		}
 		// Admission already checked the smaller active-ticket limit, so a
 		// full store always contains a report-only ticket.
+		oldest := h.reportTickets.Front()
 		if oldest == nil {
 			return
 		}
-		h.deleteTicketLocked(oldest.Version, oldest.Queue, oldest.ID, now)
+		ticket := oldest.Value.(*MatchmakingTicket)
+		h.deleteTicketLocked(ticket.Version, ticket.Queue, ticket.ID, now)
 	}
 }
 
@@ -1250,6 +1237,10 @@ func (h *lobbyHandler) deleteTicketLocked(version, queue, ticketID string, now t
 			lease.TicketKey = ""
 		}
 		h.removeWaitingTicketLocked(ticket)
+		if ticket.reportEntry != nil {
+			h.reportTickets.Remove(ticket.reportEntry)
+			ticket.reportEntry = nil
+		}
 		ticket.notifyStateChangedLocked()
 	}
 	delete(h.Tickets, key)
