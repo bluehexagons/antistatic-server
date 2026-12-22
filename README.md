@@ -53,7 +53,9 @@ exact `compatibility_id` admitted by the API, recurring queue events,
 report/metric route switches, and lobby and matchmaking lifetimes. Property
 names use `lower_snake_case`. Durations use Go
 duration strings such as `30s`, `2m`, and `1h`. An omitted property keeps the
-Antistatic default; an explicit empty `events` array removes every event.
+Antistatic default. An `events` array replaces the whole default list, so an
+empty one removes every event. Each entry stands on its own and needs every
+field except `start_minute_utc`, which defaults to 0.
 
 The file is bounded to 64 KiB and parsed and validated once at startup.
 Unknown properties, invalid weekdays/durations, duplicate event IDs, and
@@ -70,7 +72,7 @@ not configurable.
 #### Adapting the source for another game
 
 The runtime profile intentionally stops short of being a rule language or
-plugin system. Forks normally make their game-facing changes in three
+plugin system. Forks normally make their game-facing changes in a few
 conspicuous files:
 
 - `antistatic_profile.go` owns the bundled service identity, compatibility
@@ -80,6 +82,8 @@ conspicuous files:
 - `antistatic_reports.go` owns the game-specific gameplay metric schema,
   validation, and ingestion handler.
 - `antistatic_admin.go` owns the corresponding retained-record presentation.
+- `antistatic_public.go` owns the landing page's branding and links.
+- `antistatic_accounts.go` owns account-backed quick play.
 
 The generic lobby lifecycle, peer endpoint disclosure, ticket ownership,
 storage mechanics, and HTTP plumbing remain in their ordinary source files.
@@ -136,26 +140,37 @@ To keep memory and CPU bounded under abusive traffic, the server enforces fixed 
 | Active matchmaking matches                | 10,000    |
 | Match-by-code tag leases                  | 20,000    |
 | Match-by-code tag leases per client IP    | 8         |
+| Registrations protected against replay    | 80,000    |
+| Queue pools with statistics               | 10,000    |
 | Report collection file                    | 64 MiB    |
 | Retained records per collection           | 10,000    |
+
+Each client may send 120 requests at once, refilling at 60 per minute, and 120
+STUN requests, refilling at 300 per minute. Report endpoints have an additional
+[limit of their own](#report-collection-api). These limits and the tag-lease
+limit count an IPv6 client by its /64 prefix.
 
 When a capacity limit is reached, new state-creating requests return `503 Service Unavailable`; existing tickets and lobby members can continue to refresh until they expire or are deleted.
 At lobby capacity, admission checks for expired lobbies at most once per second.
 At the total ticket limit, new matchmaking registrations evict the oldest
 report-only ticket. Active searches and matches are never evicted for reports.
+Beyond the queue pool limit, the server forgets the statistics of the pool that
+has been idle longest.
 A report collection that reaches either of its limits drops its oldest records,
 a tenth of the limit at a time, and logs a warning. It never refuses a new
 report for being full.
 
 ### Environment variables
 
-| Variable                      | Description                                                                                         |
-| ----------------------------- | --------------------------------------------------------------------------------------------------- |
-| `ANTISTATIC_DATA_DIR`         | Directory for the append-only report JSON Lines files. When unset, collection endpoints return 503. |
-| `ANTISTATIC_ADMIN_USERNAME`   | HTTP Basic username for `/admin/`. Must be set with the password.                                   |
-| `ANTISTATIC_ADMIN_PASSWORD`   | HTTP Basic password for `/admin/`. Must be set with the username.                                   |
-| `ANTISTATIC_SECURITY_CONTACT` | Security disclosure contact as a `mailto:` address or HTTPS URL. Must be set with an expiry.        |
-| `ANTISTATIC_SECURITY_EXPIRES` | RFC 3339 expiry for `security.txt`, such as `2027-04-01T00:00:00Z`. Must be set with a contact.     |
+| Variable                        | Description                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `ANTISTATIC_DATA_DIR`           | Directory for the append-only report JSON Lines files. When unset, collection endpoints return 503.                 |
+| `ANTISTATIC_ADMIN_USERNAME`     | HTTP Basic username for `/admin/`. Must be set with the password.                                                   |
+| `ANTISTATIC_ADMIN_PASSWORD`     | HTTP Basic password for `/admin/`. Must be set with the username.                                                   |
+| `ANTISTATIC_ACCOUNT_API_ORIGIN` | HTTPS origin of the API behind [account-backed quick play](#account-backed-quick-play). Must be set with the token. |
+| `ANTISTATIC_RELAY_TOKEN`        | Secret shared with that API, 32 to 128 base64url characters. Must be set with the origin.                           |
+| `ANTISTATIC_SECURITY_CONTACT`   | Security disclosure contact as a `mailto:` address or HTTPS URL. Must be set with an expiry.                        |
+| `ANTISTATIC_SECURITY_EXPIRES`   | RFC 3339 expiry for `security.txt`, such as `2027-04-01T00:00:00Z`. Must be set with a contact.                     |
 
 If exactly one admin credential is set, startup fails. If both are unset, admin
 routes are not registered and return 404. Admin pages can still be enabled when
@@ -685,7 +700,8 @@ Supported event codes are `match_connected`, `match_connect_failed`,
 and idempotent per event and ticket. A successful response is
 `{"report_id":"nr-..."}`; clients can show that anonymous ID to the player.
 
-The peer-introduction match and its addresses are discarded after two minutes.
+The peer-introduction match expires after two minutes, and its addresses are
+discarded within 30 seconds of that.
 The server retains a scrubbed ticket containing only routing/lifecycle fields,
 its bearer credential, and report deduplication state for 20 minutes so
 failures later in a normal match remain reportable. The health log stores only
@@ -722,7 +738,7 @@ instant stable when local daylight-saving rules change.
   "endpoints": [{ "ip": "198.51.100.10", "port": 45860 }],
   "token": "ticket-owner-token",
   "match": {
-    "id": "0.9.5|default|TicketA|TicketB",
+    "id": "antistatic-v1|default|TicketA|TicketB",
     "role": "host",
     "matched_at_ms": 1783692000123,
     "peer": {
@@ -739,12 +755,13 @@ instant stable when local daylight-saving rules change.
 
 ## Client setup
 
-Antistatic checks `config.server` for the lobby and matchmaking server URL.
+To use your own server, open **Settings → Privacy → Network Settings** in
+Antistatic and enter its URL, such as `https://lobby.example.com`. If it runs
+the built-in STUN responder, enter that as well with its port, such as
+`lobby.example.com:3478`. Both players need the same server.
 
-Set this using the `config` command; e.g. `config server \"http://example.com:8080\"` (quotes must be escaped until strings are better supported).
-
-The change can be persisted by editing the `asconfig` JSON file (e.g. `nano ~/asconfig` from the in-game terminal, or sifting through the `fs.json` save game file)
-and adding/changing the `server` property there. This config is loaded when the game starts.
+The `ANTISTATIC_SERVER_URL` and `ANTISTATIC_LOBBY_STUN_SERVICE` environment
+variables override those settings.
 
 ## Logging
 
