@@ -695,12 +695,15 @@ func TestMatchmakingCodeQueueRequiresValidJSONClaim(t *testing.T) {
 	h := newTestLobbyHandler()
 	body := matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}}
 
-	rec := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/code.alpha1-bravo2/TicketA/45860", "198.51.100.10:32000", body)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing tag headers returned %d, want %d", rec.Code, http.StatusBadRequest)
+	for _, queue := range []string{"code", "CODE", "code.alpha1-bravo2"} {
+		for _, target := range []string{"/0.9.5/matchmaking/" + queue + "/TicketA/45860", "/0.9.5/matchmaking/" + queue + "/TicketB/45861"} {
+			if rec := serveMatchmakingRequest(h, http.MethodPut, target, "198.51.100.10:32000", body); rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s without a claim returned %d, want %d", target, rec.Code, http.StatusBadRequest)
+			}
+		}
 	}
 
-	rec = serveMatchmakingRequestWithTokenAndTags(
+	rec := serveMatchmakingRequestWithTokenAndTags(
 		h,
 		http.MethodPut,
 		"/0.9.5/matchmaking/code.alpha1-charl3/TicketA/45860",

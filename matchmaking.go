@@ -22,7 +22,8 @@ const maxMatchmakingQueues = 10000
 const maxMatchmakingTagLeases = maxMatchmakingTickets
 const maxMatchmakingTagLeasesPerIP = 8
 const maxMatchmakingMatchIDLength = 256
-const matchCodeQueuePrefix = "code."
+const matchCodeQueue = "code"
+const matchCodeQueuePrefix = matchCodeQueue + "."
 const matchmakingCapacitySweepInterval = time.Second
 
 // Long-poll bound for PUT requests that opt in via the ?wait= query
@@ -304,12 +305,14 @@ func parseMatchCodeQueue(queue string) (matchmakingTagPair, bool) {
 
 func normalizeMatchmakingTags(tags *matchmakingTagPair, queue string) (*matchmakingTagPair, string, bool) {
 	if tags == nil {
-		if strings.HasPrefix(strings.ToLower(queue), matchCodeQueuePrefix) || !validateMatchmakingQueue(queue) {
+		// Without a claim, the code queue would be an ordinary one that pairs
+		// strangers whose clients both left it out.
+		if strings.EqualFold(queue, matchCodeQueue) || strings.HasPrefix(strings.ToLower(queue), matchCodeQueuePrefix) || !validateMatchmakingQueue(queue) {
 			return nil, "", false
 		}
 		return nil, queue, true
 	}
-	if queue != "code" {
+	if queue != matchCodeQueue {
 		return nil, "", false
 	}
 	self := normalizeMatchmakingTag(tags.Self)
