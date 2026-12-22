@@ -170,7 +170,7 @@ func (api reportAPI) validateRequest(w http.ResponseWriter, r *http.Request) boo
 			return false
 		}
 	}
-	if api.limiter != nil && !api.limiter.allow(getClientIP(r)+"|"+r.URL.Path) {
+	if api.limiter != nil && !api.limiter.allowKey(rateLimitKey(getClientIP(r))+"|"+r.URL.Path) {
 		writeIngestError(w, http.StatusTooManyRequests)
 		return false
 	}

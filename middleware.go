@@ -21,8 +21,25 @@ const requestIDKey contextKey = "requestID"
 const maxRequestIDLength = 128
 const rateLimiterShardCount = 64
 const maxRateLimitClients = 65536
+const maxRateLimitClientsPerShard = maxRateLimitClients / rateLimiterShardCount
+const maxRequestBytes = 10 << 10
 
 var trustedProxyRanges []*net.IPNet
+
+// newHTTPHandler wraps the application in the middleware shared by every
+// listener that serves it. Headers go outside the limiter so its rejections
+// carry them too; without CORS headers a browser client cannot read a 429.
+func newHTTPHandler(app http.Handler, limiter *rateLimiter) http.Handler {
+	return requestIDMiddleware(
+		securityHeaders(
+			limiter.middleware(
+				maxBytes(maxRequestBytes)(
+					withTimeout(requestTimeout)(app),
+				),
+			),
+		),
+	)
+}
 
 func generateRequestID() string {
 	b := make([]byte, 8)
@@ -185,13 +202,27 @@ func (rl *rateLimiter) cleanup() {
 	for i := range rl.shards {
 		shard := &rl.shards[i]
 		shard.mu.Lock()
-		for ip, b := range shard.clients {
-			if now.Sub(b.lastSeen) > rl.interval*10 {
-				delete(shard.clients, ip)
-			}
-		}
+		rl.evictRefilledLocked(shard, now)
 		shard.mu.Unlock()
 	}
+}
+
+// evictRefilledLocked drops every bucket that has recovered its full burst.
+// Such a bucket limits its client no more than a new one would, so evicting it
+// grants nobody extra requests, and a burst of one-off addresses cannot hold a
+// shard's slots any longer than their own refill time.
+func (rl *rateLimiter) evictRefilledLocked(shard *rateLimiterShard, now time.Time) {
+	for key, b := range shard.clients {
+		if rl.available(b, now) >= rl.burst {
+			delete(shard.clients, key)
+		}
+	}
+}
+
+// available is the number of tokens a bucket has recovered to by now.
+func (rl *rateLimiter) available(b *bucket, now time.Time) float64 {
+	refill := now.Sub(b.lastSeen).Seconds() * rl.rate / rl.interval.Seconds()
+	return min(rl.burst, b.tokens+refill)
 }
 
 // rateLimitKey canonicalizes IPv4/IPv4-mapped addresses and aggregates
@@ -211,8 +242,15 @@ func rateLimitKey(ip string) string {
 	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
+// allow spends one of an address's tokens.
 func (rl *rateLimiter) allow(ip string) bool {
-	key := rateLimitKey(ip)
+	return rl.allowKey(rateLimitKey(ip))
+}
+
+// allowKey spends one token from a caller-defined bucket. A key that covers an
+// address must include it as rateLimitKey(ip), or IPv6 clients can rotate
+// through their prefix for a fresh bucket each time.
+func (rl *rateLimiter) allowKey(key string) bool {
 	shard := rl.shard(key)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
@@ -220,30 +258,20 @@ func (rl *rateLimiter) allow(ip string) bool {
 	now := time.Now()
 	b, exists := shard.clients[key]
 	if !exists {
-		maxPerShard := (maxRateLimitClients + rateLimiterShardCount - 1) / rateLimiterShardCount
-		if len(shard.clients) >= maxPerShard {
-			for existingKey, existing := range shard.clients {
-				if now.Sub(existing.lastSeen) > rl.interval*10 {
-					delete(shard.clients, existingKey)
-				}
-			}
-			if len(shard.clients) >= maxPerShard {
+		if len(shard.clients) >= maxRateLimitClientsPerShard {
+			rl.evictRefilledLocked(shard, now)
+			if len(shard.clients) >= maxRateLimitClientsPerShard {
 				return false
 			}
 		}
-		b = &bucket{
+		shard.clients[key] = &bucket{
 			tokens:   rl.burst - 1,
 			lastSeen: now,
 		}
-		shard.clients[key] = b
 		return true
 	}
 
-	elapsed := now.Sub(b.lastSeen)
-	b.tokens += elapsed.Seconds() * rl.rate / rl.interval.Seconds()
-	if b.tokens > rl.burst {
-		b.tokens = rl.burst
-	}
+	b.tokens = rl.available(b, now)
 	b.lastSeen = now
 
 	if b.tokens >= 1 {
@@ -253,11 +281,8 @@ func (rl *rateLimiter) allow(ip string) bool {
 	return false
 }
 
-func (rl *rateLimiter) shard(ip string) *rateLimiterShard {
-	var h maphash.Hash
-	h.SetSeed(rl.seed)
-	_, _ = h.WriteString(ip)
-	return &rl.shards[h.Sum64()%rateLimiterShardCount]
+func (rl *rateLimiter) shard(key string) *rateLimiterShard {
+	return &rl.shards[maphash.String(rl.seed, key)%rateLimiterShardCount]
 }
 
 func (rl *rateLimiter) middleware(next http.Handler) http.Handler {

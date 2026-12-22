@@ -1,10 +1,14 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
@@ -206,25 +210,154 @@ func TestGetClientIPRejectsMalformedRemoteAddr(t *testing.T) {
 }
 
 func TestRateLimiter(t *testing.T) {
-	rl := newRateLimiter(2, 2, time.Second)
-	defer rl.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		rl := newRateLimiter(2, 2, time.Second)
+		defer rl.Stop()
 
-	if !rl.allow("192.168.1.1") {
-		t.Error("First request should be allowed")
-	}
-	if !rl.allow("192.168.1.1") {
-		t.Error("Second request should be allowed")
-	}
-	if rl.allow("192.168.1.1") {
-		t.Error("Third request should be denied")
-	}
-	if !rl.allow("192.168.1.2") {
-		t.Error("Request from different IP should be allowed")
-	}
+		if !rl.allow("192.168.1.1") {
+			t.Error("First request should be allowed")
+		}
+		if !rl.allow("192.168.1.1") {
+			t.Error("Second request should be allowed")
+		}
+		if rl.allow("192.168.1.1") {
+			t.Error("Third request should be denied")
+		}
+		if !rl.allow("192.168.1.2") {
+			t.Error("Request from different IP should be allowed")
+		}
 
-	time.Sleep(time.Second + 100*time.Millisecond)
-	if !rl.allow("192.168.1.1") {
-		t.Error("Request should be allowed after refill")
+		time.Sleep(time.Second)
+		if !rl.allow("192.168.1.1") {
+			t.Error("Request should be allowed after refill")
+		}
+	})
+}
+
+// One request from each of many addresses used to occupy a shard for ten
+// intervals, refusing every new client that hashed to it in the meantime.
+func TestRateLimiterFullShardRecoversAsBucketsRefill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const burst = 120
+		rl := newRateLimiter(60, burst, time.Minute)
+		defer rl.Stop()
+		const target = "198.51.100.250"
+		shard := rl.shard(rateLimitKey(target))
+		nextKey := 0
+		keyInShard := func() string {
+			for {
+				key := fmt.Sprintf("client-%d", nextKey)
+				nextKey++
+				if rl.shard(key) == shard {
+					return key
+				}
+			}
+		}
+
+		drained := keyInShard()
+		for range burst {
+			if !rl.allowKey(drained) {
+				t.Fatal("client was limited before spending its burst")
+			}
+		}
+		for len(shard.clients) < maxRateLimitClientsPerShard {
+			if !rl.allowKey(keyInShard()) {
+				t.Fatal("shard refused a client below its limit")
+			}
+		}
+		if rl.allow(target) {
+			t.Fatal("full shard admitted a client while every bucket was still refilling")
+		}
+
+		time.Sleep(time.Second)
+		if !rl.allow(target) {
+			t.Fatal("full shard still refused a new client after its buckets refilled")
+		}
+		if len(shard.clients) != 2 {
+			t.Fatalf("shard retained %d buckets, want the drained and new clients", len(shard.clients))
+		}
+		if !rl.allowKey(drained) || rl.allowKey(drained) {
+			t.Fatal("eviction changed a drained client's budget, want exactly the one refilled token")
+		}
+	})
+}
+
+func TestRateLimiterCleanupKeepsOnlyRefillingBuckets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rl := newRateLimiter(1, 20, time.Minute)
+		defer rl.Stop()
+		const idle, busy = "198.51.100.1", "198.51.100.2"
+		rl.allow(idle)
+		for range 20 {
+			rl.allow(busy)
+		}
+
+		// The first periodic cleanup runs after ten intervals: long enough to
+		// refill one spent token, but only half of the busy client's burst.
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		tracked := func(ip string) bool {
+			key := rateLimitKey(ip)
+			shard := rl.shard(key)
+			shard.mu.Lock()
+			defer shard.mu.Unlock()
+			return shard.clients[key] != nil
+		}
+		if tracked(idle) || !tracked(busy) {
+			t.Fatalf("cleanup tracked idle/busy clients = %v/%v, want false/true", tracked(idle), tracked(busy))
+		}
+	})
+}
+
+func TestHTTPHandlerDecoratesRejectedRequests(t *testing.T) {
+	limiter := newRateLimiter(1, 1, time.Minute)
+	defer limiter.Stop()
+	handler := newHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), limiter)
+
+	for _, test := range []struct {
+		name, remote string
+		want         int
+	}{
+		{"accepted", "198.51.100.10:32000", http.StatusNoContent},
+		{"rate limited", "198.51.100.10:32000", http.StatusTooManyRequests},
+		{"unidentified", "not-an-ip", http.StatusBadRequest},
+	} {
+		request := httptest.NewRequest(http.MethodPut, apiPrefix+"/lobbies/ABC123", nil)
+		request.RemoteAddr = test.remote
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != test.want {
+			t.Fatalf("%s status = %d, want %d", test.name, recorder.Code, test.want)
+		}
+		for _, name := range []string{"Access-Control-Allow-Origin", "Content-Security-Policy", "X-Content-Type-Options", "X-Request-ID"} {
+			if recorder.Header().Get(name) == "" {
+				t.Errorf("%s response omitted %s", test.name, name)
+			}
+		}
+	}
+}
+
+func TestHTTPHandlerBoundsBodyAndDuration(t *testing.T) {
+	limiter := newRateLimiter(1, 1, time.Minute)
+	defer limiter.Stop()
+	called := false
+	handler := newHTTPHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		called = true
+		if _, ok := r.Context().Deadline(); !ok {
+			t.Error("application request has no deadline")
+		}
+		body, err := io.ReadAll(r.Body)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); !ok || len(body) != maxRequestBytes {
+			t.Errorf("oversized body read = %d bytes, %v; want %d and a size error", len(body), err, maxRequestBytes)
+		}
+	}), limiter)
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", maxRequestBytes+1)))
+	request.RemoteAddr = "198.51.100.10:32000"
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if !called {
+		t.Fatal("request did not reach the application")
 	}
 }
 
@@ -367,7 +500,7 @@ func TestRemoteIPCanonicalizesAndRejectsInvalid(t *testing.T) {
 	}
 }
 
-func TestRateLimiterGroupsIPv6PrefixAndEvictsExpiredOnDemand(t *testing.T) {
+func TestRateLimiterGroupsIPv6Prefix(t *testing.T) {
 	rl := newRateLimiter(1, 1, time.Minute)
 	defer rl.Stop()
 
@@ -381,19 +514,6 @@ func TestRateLimiterGroupsIPv6PrefixAndEvictsExpiredOnDemand(t *testing.T) {
 		t.Fatal("different IPv6 /64 should have its own bucket")
 	}
 
-	target := "198.51.100.250"
-	shard := rl.shard(rateLimitKey(target))
-	maxPerShard := (maxRateLimitClients + rateLimiterShardCount - 1) / rateLimiterShardCount
-	expired := time.Now().Add(-rl.interval*10 - time.Second)
-	shard.mu.Lock()
-	for len(shard.clients) < maxPerShard {
-		shard.clients[string(rune(len(shard.clients)+1000))] = &bucket{tokens: 1, lastSeen: expired}
-	}
-	shard.mu.Unlock()
-
-	if !rl.allow(target) {
-		t.Fatal("full shard containing expired buckets should evict them on demand")
-	}
 }
 
 func TestSecurityHeadersCleansPathBeforeCORS(t *testing.T) {

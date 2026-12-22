@@ -266,3 +266,33 @@ func TestReportEndpointsRateLimitByClientAndPath(t *testing.T) {
 		}
 	}
 }
+
+func TestReportEndpointsRateLimitIPv6ByPrefix(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	limiter := newRateLimiter(1, 1, time.Minute)
+	defer limiter.Stop()
+	api := reportAPI{store: store, limiter: limiter, config: DefaultConfig()}
+	crash := `{"event_id":"random-event-id-4101","app_version":"1.2.3","platform":"linux","arch":"amd64","reason_code":"segfault","symbols":[]}`
+	feedback := `{"event_id":"random-event-id-4102","category":"bug","subject":"Subject","body":"Body"}`
+	for _, test := range []struct {
+		name, remote, path, body string
+		handler                  http.HandlerFunc
+		want                     int
+	}{
+		{"first address", "[2001:db8:1:2::1]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusCreated},
+		{"same /64", "[2001:db8:1:2:ffff::2]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusTooManyRequests},
+		{"another /64", "[2001:db8:1:3::1]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusCreated},
+		{"another endpoint", "[2001:db8:1:2::1]:1234", "/1.2.3/reports/feedback", feedback, api.feedback, http.StatusCreated},
+	} {
+		request := postJSON(test.path, test.body)
+		request.RemoteAddr = test.remote
+		recorder := httptest.NewRecorder()
+		test.handler(recorder, request)
+		if recorder.Code != test.want {
+			t.Fatalf("%s status = %d, want %d: %s", test.name, recorder.Code, test.want, recorder.Body.String())
+		}
+	}
+}

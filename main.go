@@ -245,18 +245,8 @@ func main() {
 	rl.metrics = &handler.Metrics
 	defer rl.Stop()
 
-	httpHandler := requestIDMiddleware(
-		rl.middleware(
-			securityHeaders(
-				maxBytes(1024 * 10)(
-					withTimeout(requestTimeout)(mux),
-				),
-			),
-		),
-	)
-
 	handler.Maintain()
-	err = serve(ctx, httpHandler, mgr)
+	err = serve(ctx, newHTTPHandler(mux, rl), mgr)
 	handler.Stop()
 	applicationHandler.Close()
 	if config.Store != nil {
