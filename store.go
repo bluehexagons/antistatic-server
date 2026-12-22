@@ -550,7 +550,10 @@ func readRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 	return records, nil
 }
 
-// scanRecordsLocked visits each valid, unexpired record and its size on disk.
+// scanRecordsLocked visits each valid, unexpired record and its size on disk,
+// oldest first. The date of a record ahead of the clock cannot expire it: the
+// clock was fast when it was written or is slow now, as it can be just after
+// booting. It is at least as old as every later record, so it expires with one.
 func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, visit func(record T, size int)) error {
 	if !s.enabled[collection] {
 		return errCollectionDisabled
@@ -573,6 +576,17 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 	if offset > 0 {
 		_, _, _ = readStoreLine(reader) // The bounded read may begin in the middle of a record.
 	}
+	type sizedRecord struct {
+		record T
+		size   int
+	}
+	var ahead []sizedRecord // Not visited until a later record shows their age.
+	visitAhead := func() {
+		for _, held := range ahead {
+			visit(held.record, held.size)
+		}
+		ahead = nil
+	}
 	cutoff := now.Add(-collectionRetention(collection))
 	for {
 		line, oversized, readErr := readStoreLine(reader)
@@ -585,12 +599,19 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 			if eventID, ok := s.eventDigests[collection][header.EventID]; ok {
 				header.EventID = eventID
 			}
-			recordedAt := header.ServerTime
-			if !recordedAt.IsZero() && !recordedAt.Before(cutoff) && !recordedAt.After(now.Add(storeTimePrecision)) {
+			switch recordedAt := header.ServerTime; {
+			case recordedAt.IsZero(): // Every stored record has a date.
+			case recordedAt.After(now.Add(storeTimePrecision)):
+				ahead = append(ahead, sizedRecord{record, len(line)})
+			case recordedAt.Before(cutoff):
+				ahead = nil
+			default:
+				visitAhead()
 				visit(record, len(line))
 			}
 		}
 		if readErr == io.EOF {
+			visitAhead()
 			return nil
 		}
 	}

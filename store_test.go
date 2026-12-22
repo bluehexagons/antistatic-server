@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -269,6 +270,84 @@ func TestReportStoreCompactionAppliesRetention(t *testing.T) {
 	}
 	if strings.Contains(string(data), current.EventID) {
 		t.Fatalf("compacted file persisted raw event ID: %s", data)
+	}
+}
+
+// The store compacts at startup, when the clock of a machine that has just
+// booted may still be hours or decades slow.
+func TestCompactionKeepsRecordsWhileTheClockIsSlow(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := roundedStoreTime(time.Now())
+	store.now = func() time.Time { return clock }
+	appendCrash := func(eventID string) {
+		t.Helper()
+		if _, _, err := store.appendCrash(validCrashRequest(eventID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compactAt := func(now time.Time, want ...string) {
+		t.Helper()
+		clock = now
+		if err := store.Compact(now); err != nil {
+			t.Fatal(err)
+		}
+		records, err := store.crashes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for _, record := range records {
+			kept = append(kept, record.EventID)
+		}
+		if !slices.Equal(kept, want) {
+			t.Fatalf("compacting at %v kept %q, want %q", now, kept, want)
+		}
+	}
+
+	stored := []string{"random-event-first", "random-event-second", "random-event-third"}
+	for _, eventID := range stored {
+		appendCrash(eventID)
+		clock = clock.Add(24 * time.Hour)
+	}
+	correct := clock
+	for _, slow := range []time.Duration{time.Hour, 30 * time.Hour, 365 * 24 * time.Hour, 50 * 365 * 24 * time.Hour} {
+		compactAt(correct.Add(-slow), stored...)
+	}
+	// Reports keep arriving before the clock is corrected.
+	appendCrash("random-event-misdated")
+	compactAt(clock, append(slices.Clone(stored), "random-event-misdated")...)
+	compactAt(correct, stored...)
+}
+
+// A record stamped by a clock that ran fast must not outlive its retention.
+func TestCompactionExpiresRecordsDatedInTheFuture(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := roundedStoreTime(time.Now())
+	clock := now.Add(10 * 365 * 24 * time.Hour)
+	store.now = func() time.Time { return clock }
+	for _, eventID := range []string{"random-event-fast-clock", "random-event-corrected"} {
+		if _, _, err := store.appendCrash(validCrashRequest(eventID)); err != nil {
+			t.Fatal(err)
+		}
+		clock = now
+	}
+	for _, test := range []struct {
+		age  time.Duration
+		want int
+	}{{0, 2}, {crashRetention, 2}, {crashRetention + time.Hour, 0}} {
+		clock = now.Add(test.age)
+		if err := store.Compact(clock); err != nil {
+			t.Fatal(err)
+		}
+		if count, err := store.count(crashCollection); err != nil || count != test.want {
+			t.Fatalf("%d records left after %v, %v, want %d", count, test.age, err, test.want)
+		}
 	}
 }
 
