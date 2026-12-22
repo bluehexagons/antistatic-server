@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -577,6 +578,43 @@ func TestLobbyDeleteRequiresMemberToken(t *testing.T) {
 	h.Mu.RUnlock()
 	if ok {
 		t.Fatalf("lobby remained after authorized delete")
+	}
+}
+
+// A client may outlive its membership timeout, for example while suspended.
+// What it is told must not depend on whether a sweep ran in between.
+func TestExpiredLobbyBehavesTheSameBeforeAndAfterSweep(t *testing.T) {
+	const target, address = "/0.9.5/lobby/ABC123/45860", "198.51.100.10:32000"
+	for _, swept := range []bool{false, true} {
+		for _, test := range []struct {
+			name, method string
+			withToken    bool
+			want         int
+			lobbies      int
+		}{
+			{"leave", http.MethodDelete, true, http.StatusNoContent, 0},
+			{"refresh", http.MethodPut, true, http.StatusForbidden, 0},
+			{"rejoin", http.MethodPut, false, http.StatusOK, 1},
+		} {
+			synctest.Test(t, func(t *testing.T) {
+				h := newTestLobbyHandler()
+				token := decodeLobbyResponse(t, serveLobbyRequest(h, http.MethodPut, target, address)).Token
+				time.Sleep(h.Config.Timeouts.LobbyMember.Duration() + time.Second)
+				if swept {
+					h.maintainAt(time.Now())
+				}
+				if !test.withToken {
+					token = ""
+				}
+				recorder := serveLobbyRequestWithToken(h, test.method, target, address, token)
+				if recorder.Code != test.want || len(h.Lobbies) != test.lobbies {
+					t.Errorf("%s with swept=%v = %d and %d lobbies, want %d and %d", test.name, swept, recorder.Code, len(h.Lobbies), test.want, test.lobbies)
+				}
+				if created := h.Metrics.lobbiesCreated.Load(); created != int64(1+test.lobbies) {
+					t.Errorf("%s with swept=%v counted %d created lobbies, want %d", test.name, swept, created, 1+test.lobbies)
+				}
+			})
+		}
 	}
 }
 

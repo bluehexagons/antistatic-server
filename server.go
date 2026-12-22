@@ -628,12 +628,27 @@ func (h *lobbyHandler) serveLobby(w http.ResponseWriter, r *http.Request, ip, ke
 	_ = json.NewEncoder(w).Encode(response)
 }
 
+// liveLobbyLocked drops a lobby's expired members before returning it. A lobby
+// left without members is gone, whether or not a sweep has reached it yet.
+func (h *lobbyHandler) liveLobbyLocked(storageKey string, now time.Time) *Lobby {
+	lobby := h.Lobbies[storageKey]
+	if lobby == nil {
+		return nil
+	}
+	lobby.Clean(now, h.Config.Timeouts.LobbyMember.Duration())
+	if len(lobby.Members) == 0 {
+		delete(h.Lobbies, storageKey)
+		return nil
+	}
+	return lobby
+}
+
 func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckInBody) (lobbyResponse, error) {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	now := time.Now()
 	storageKey := lobbyStorageKey(request.CompatibilityID, key)
-	lobby := h.Lobbies[storageKey]
+	lobby := h.liveLobbyLocked(storageKey, now)
 	if lobby == nil {
 		if token != "" {
 			return lobbyResponse{}, errLobbyMemberTokenMismatch
@@ -647,8 +662,6 @@ func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckI
 		lobby = &Lobby{Key: key}
 		h.Lobbies[storageKey] = lobby
 		h.Metrics.recordLobbyCreated()
-	} else {
-		lobby.Clean(now, h.Config.Timeouts.LobbyMember.Duration())
 	}
 	memberToken, err := lobby.CheckIn(ip, request.Port, token, request.LocalIPs, request.LocalEndpoints, now)
 	if err != nil {
@@ -665,11 +678,10 @@ func (h *lobbyHandler) leaveLobby(compatibilityID, key, token string) error {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	storageKey := lobbyStorageKey(compatibilityID, key)
-	lobby := h.Lobbies[storageKey]
+	lobby := h.liveLobbyLocked(storageKey, time.Now())
 	if lobby == nil {
 		return nil
 	}
-	lobby.Clean(time.Now(), h.Config.Timeouts.LobbyMember.Duration())
 	if err := lobby.CheckOut(token); err != nil {
 		return err
 	}
