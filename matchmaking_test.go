@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1215,112 +1216,17 @@ func TestMatchmakingRefreshRespectsMatchCapacity(t *testing.T) {
 }
 
 func TestMatchmakingPutLongPollWakesOnMatch(t *testing.T) {
-	h := newTestLobbyHandler()
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
 
-	first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
-	if first.Code != http.StatusOK {
-		t.Fatalf("initial PUT returned %d: %s", first.Code, first.Body.String())
-	}
-	tokenA := decodeMatchmakingResponse(t, first).Token
-
-	done := make(chan *httptest.ResponseRecorder, 1)
-	started := time.Now()
-	go func() {
-		done <- serveMatchmakingRequestWithToken(
-			h,
-			http.MethodPut,
-			"/0.9.5/matchmaking/default/TicketA/45860?wait=2",
-			"198.51.100.10:32000",
-			matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}},
-			tokenA,
-		)
-	}()
-
-	// Give the goroutine a chance to enter the long-poll wait, then register
-	// a compatible ticket so the long-poller's next check sees the match.
-	time.Sleep(150 * time.Millisecond)
-	second := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketB/45861", "198.51.100.20:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Silicon"}})
-	if second.Code != http.StatusOK {
-		t.Fatalf("second PUT returned %d: %s", second.Code, second.Body.String())
-	}
-
-	rec := <-done
-	elapsed := time.Since(started)
-	if elapsed > time.Second {
-		t.Fatalf("long-poll took %v, expected to wake within 1s of the match", elapsed)
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("long-poll PUT returned %d: %s", rec.Code, rec.Body.String())
-	}
-	resp := decodeMatchmakingResponse(t, rec)
-	if resp.Status != "matched" || resp.Match == nil {
-		t.Fatalf("long-poll response = %#v, want matched with peer data", resp)
-	}
-	if resp.Match.MatchedAtMs == 0 {
-		t.Fatalf("MatchedAtMs was not populated in match response: %#v", resp.Match)
-	}
-}
-
-func TestMatchmakingInitialPutLongPollWakesOnMatch(t *testing.T) {
-	h := newTestLobbyHandler()
-
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		done <- serveMatchmakingRequest(
-			h,
-			http.MethodPut,
-			"/0.9.5/matchmaking/default/TicketA/45860?wait=2",
-			"198.51.100.10:32000",
-			matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}},
-		)
-	}()
-
-	ticketKey := matchmakingTicketKey("0.9.5", "default", "TicketA")
-	deadline := time.Now().Add(time.Second)
-	for {
-		h.Mu.RLock()
-		_, waiting := h.Tickets[ticketKey]
-		h.Mu.RUnlock()
-		if waiting {
-			break
+		first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
+		if first.Code != http.StatusOK {
+			t.Fatalf("initial PUT returned %d: %s", first.Code, first.Body.String())
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("initial PUT did not register its ticket within 1s")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		tokenA := decodeMatchmakingResponse(t, first).Token
 
-	second := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketB/45861", "198.51.100.20:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Silicon"}})
-	if second.Code != http.StatusOK {
-		t.Fatalf("second PUT returned %d: %s", second.Code, second.Body.String())
-	}
-
-	select {
-	case rec := <-done:
-		if rec.Code != http.StatusOK {
-			t.Fatalf("initial long-poll PUT returned %d: %s", rec.Code, rec.Body.String())
-		}
-		resp := decodeMatchmakingResponse(t, rec)
-		if resp.Status != "matched" || resp.Match == nil || resp.Token == "" {
-			t.Fatalf("initial long-poll response = %#v, want matched response with token", resp)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("initial long-poll PUT did not wake within 1s of the match")
-	}
-}
-
-func TestMatchmakingPutLongPollBroadcastsMatchToConcurrentWaiters(t *testing.T) {
-	h := newTestLobbyHandler()
-
-	first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
-	if first.Code != http.StatusOK {
-		t.Fatalf("initial PUT returned %d: %s", first.Code, first.Body.String())
-	}
-	tokenA := decodeMatchmakingResponse(t, first).Token
-
-	const waiterCount = 32
-	done := make(chan *httptest.ResponseRecorder, waiterCount)
-	for range waiterCount {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		started := time.Now()
 		go func() {
 			done <- serveMatchmakingRequestWithToken(
 				h,
@@ -1331,79 +1237,170 @@ func TestMatchmakingPutLongPollBroadcastsMatchToConcurrentWaiters(t *testing.T) 
 				tokenA,
 			)
 		}()
-	}
 
-	time.Sleep(100 * time.Millisecond)
-	second := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketB/45861", "198.51.100.20:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Silicon"}})
-	if second.Code != http.StatusOK {
-		t.Fatalf("second PUT returned %d: %s", second.Code, second.Body.String())
-	}
+		const matchedAfter = 150 * time.Millisecond
+		time.Sleep(matchedAfter)
+		second := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketB/45861", "198.51.100.20:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Silicon"}})
+		if second.Code != http.StatusOK {
+			t.Fatalf("second PUT returned %d: %s", second.Code, second.Body.String())
+		}
 
-	deadline := time.After(time.Second)
-	for i := range waiterCount {
+		rec := <-done
+		elapsed := time.Since(started)
+		if elapsed != matchedAfter {
+			t.Fatalf("long-poll took %v, want it to wake with the match after %v", elapsed, matchedAfter)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("long-poll PUT returned %d: %s", rec.Code, rec.Body.String())
+		}
+		resp := decodeMatchmakingResponse(t, rec)
+		if resp.Status != "matched" || resp.Match == nil {
+			t.Fatalf("long-poll response = %#v, want matched with peer data", resp)
+		}
+		if resp.Match.MatchedAtMs == 0 {
+			t.Fatalf("MatchedAtMs was not populated in match response: %#v", resp.Match)
+		}
+	})
+}
+
+func TestMatchmakingInitialPutLongPollWakesOnMatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
+
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			done <- serveMatchmakingRequest(
+				h,
+				http.MethodPut,
+				"/0.9.5/matchmaking/default/TicketA/45860?wait=2",
+				"198.51.100.10:32000",
+				matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}},
+			)
+		}()
+
+		synctest.Wait()
+		second := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketB/45861", "198.51.100.20:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Silicon"}})
+		if second.Code != http.StatusOK {
+			t.Fatalf("second PUT returned %d: %s", second.Code, second.Body.String())
+		}
+
+		synctest.Wait()
 		select {
 		case rec := <-done:
 			if rec.Code != http.StatusOK {
-				t.Fatalf("waiter %d returned %d: %s", i, rec.Code, rec.Body.String())
+				t.Fatalf("initial long-poll PUT returned %d: %s", rec.Code, rec.Body.String())
 			}
 			resp := decodeMatchmakingResponse(t, rec)
-			if resp.Status != "matched" || resp.Match == nil {
-				t.Fatalf("waiter %d response = %#v, want matched", i, resp)
+			if resp.Status != "matched" || resp.Match == nil || resp.Token == "" {
+				t.Fatalf("initial long-poll response = %#v, want matched response with token", resp)
 			}
-		case <-deadline:
-			t.Fatalf("only %d/%d concurrent waiters received the match within 1s", i, waiterCount)
+		default:
+			t.Fatal("initial long-poll PUT did not wake with the match")
 		}
-	}
+	})
+}
+
+func TestMatchmakingPutLongPollBroadcastsMatchToConcurrentWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
+
+		first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
+		if first.Code != http.StatusOK {
+			t.Fatalf("initial PUT returned %d: %s", first.Code, first.Body.String())
+		}
+		tokenA := decodeMatchmakingResponse(t, first).Token
+
+		const waiterCount = 32
+		done := make(chan *httptest.ResponseRecorder, waiterCount)
+		for range waiterCount {
+			go func() {
+				done <- serveMatchmakingRequestWithToken(
+					h,
+					http.MethodPut,
+					"/0.9.5/matchmaking/default/TicketA/45860?wait=2",
+					"198.51.100.10:32000",
+					matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}},
+					tokenA,
+				)
+			}()
+		}
+
+		synctest.Wait()
+		second := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketB/45861", "198.51.100.20:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Silicon"}})
+		if second.Code != http.StatusOK {
+			t.Fatalf("second PUT returned %d: %s", second.Code, second.Body.String())
+		}
+
+		synctest.Wait()
+		for i := range waiterCount {
+			select {
+			case rec := <-done:
+				if rec.Code != http.StatusOK {
+					t.Fatalf("waiter %d returned %d: %s", i, rec.Code, rec.Body.String())
+				}
+				resp := decodeMatchmakingResponse(t, rec)
+				if resp.Status != "matched" || resp.Match == nil {
+					t.Fatalf("waiter %d response = %#v, want matched", i, resp)
+				}
+			default:
+				t.Fatalf("only %d/%d concurrent waiters woke with the match", i, waiterCount)
+			}
+		}
+	})
 }
 
 func TestMatchmakingPutLongPollTimesOut(t *testing.T) {
-	h := newTestLobbyHandler()
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
 
-	first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
-	if first.Code != http.StatusOK {
-		t.Fatalf("initial PUT returned %d: %s", first.Code, first.Body.String())
-	}
-	tokenA := decodeMatchmakingResponse(t, first).Token
+		first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
+		if first.Code != http.StatusOK {
+			t.Fatalf("initial PUT returned %d: %s", first.Code, first.Body.String())
+		}
+		tokenA := decodeMatchmakingResponse(t, first).Token
 
-	started := time.Now()
-	rec := serveMatchmakingRequestWithToken(
-		h,
-		http.MethodPut,
-		"/0.9.5/matchmaking/default/TicketA/45860?wait=1",
-		"198.51.100.10:32000",
-		matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}},
-		tokenA,
-	)
-	elapsed := time.Since(started)
-	if elapsed < 900*time.Millisecond {
-		t.Fatalf("long-poll returned in %v, expected to wait at least ~1s", elapsed)
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("long-poll PUT returned %d: %s", rec.Code, rec.Body.String())
-	}
-	resp := decodeMatchmakingResponse(t, rec)
-	if resp.Status != "waiting" || resp.Match != nil {
-		t.Fatalf("long-poll response = %#v, want still waiting", resp)
-	}
+		started := time.Now()
+		rec := serveMatchmakingRequestWithToken(
+			h,
+			http.MethodPut,
+			"/0.9.5/matchmaking/default/TicketA/45860?wait=1",
+			"198.51.100.10:32000",
+			matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}},
+			tokenA,
+		)
+		elapsed := time.Since(started)
+		if elapsed != time.Second {
+			t.Fatalf("long-poll returned in %v, want the requested second", elapsed)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("long-poll PUT returned %d: %s", rec.Code, rec.Body.String())
+		}
+		resp := decodeMatchmakingResponse(t, rec)
+		if resp.Status != "waiting" || resp.Match != nil {
+			t.Fatalf("long-poll response = %#v, want still waiting", resp)
+		}
+	})
 }
 
 func TestMatchmakingPutLongPollReturnsDeletion(t *testing.T) {
-	h := newTestLobbyHandler()
-	first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
-	token := decodeMatchmakingResponse(t, first).Token
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		done <- serveMatchmakingRequestWithToken(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860?wait=2", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}}, token)
-	}()
-	time.Sleep(100 * time.Millisecond)
-	deleted := serveMatchmakingRequestWithToken(h, http.MethodDelete, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", nil, token)
-	if deleted.Code != http.StatusOK {
-		t.Fatalf("DELETE returned %d", deleted.Code)
-	}
-	rec := <-done
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("deleted long-poll returned %d, want %d", rec.Code, http.StatusNotFound)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
+		first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
+		token := decodeMatchmakingResponse(t, first).Token
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			done <- serveMatchmakingRequestWithToken(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860?wait=2", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}}, token)
+		}()
+		synctest.Wait()
+		deleted := serveMatchmakingRequestWithToken(h, http.MethodDelete, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", nil, token)
+		if deleted.Code != http.StatusOK {
+			t.Fatalf("DELETE returned %d", deleted.Code)
+		}
+		rec := <-done
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("deleted long-poll returned %d, want %d", rec.Code, http.StatusNotFound)
+		}
+	})
 }
 
 func TestMatchmakingReflectsLocalIPsOnlyToSamePublicIP(t *testing.T) {

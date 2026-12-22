@@ -125,30 +125,63 @@ func TestStunBindingResponseIPv6(t *testing.T) {
 	}
 }
 
+// stunReplies reports whether the server answers a datagram. A valid request
+// follows it from the same socket; the server handles both in order, so if that
+// request's reply arrives first, there is none to wait for.
+func stunReplies(t *testing.T, target *net.UDPAddr, datagram []byte) bool {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	followUp := make([]byte, stunHeaderLength)
+	binary.BigEndian.PutUint16(followUp[0:2], stunBindingRequestType)
+	binary.BigEndian.PutUint32(followUp[4:8], stunMagicCookie)
+	copy(followUp[8:], "follow-up ID")
+	for _, packet := range [][]byte{datagram, followUp} {
+		if _, err := conn.WriteToUDP(packet, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, stunMaxPacketLength)
+	n, _, err := conn.ReadFromUDP(reply)
+	if err != nil || n < stunHeaderLength {
+		t.Fatalf("follow-up request got %d bytes, %v", n, err)
+	}
+	return !bytes.Equal(reply[8:stunHeaderLength], followUp[8:])
+}
+
 func TestStunIgnoresNonBindingPackets(t *testing.T) {
 	srv, err := startStunServer("127.0.0.1", 0)
 	if err != nil {
 		t.Fatalf("startStunServer: %v", err)
 	}
 	defer srv.Close(context.Background())
-
 	target := srv.localAddr().(*net.UDPAddr)
 
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+	header := func(messageType uint16, cookie uint32) []byte {
+		packet := make([]byte, stunHeaderLength)
+		binary.BigEndian.PutUint16(packet[0:2], messageType)
+		binary.BigEndian.PutUint32(packet[4:8], cookie)
+		return packet
 	}
-	defer conn.Close()
-
-	// Garbage / wrong-cookie packet should not get a reply.
-	junk := []byte("not a stun packet at all here")
-	if _, err := conn.WriteToUDP(junk, target); err != nil {
-		t.Fatalf("write: %v", err)
+	if !stunReplies(t, target, header(stunBindingRequestType, stunMagicCookie)) {
+		t.Fatal("binding request got no reply")
 	}
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	buf := make([]byte, stunMaxPacketLength)
-	if n, _, err := conn.ReadFromUDP(buf); err == nil {
-		t.Fatalf("expected timeout, got %d bytes", n)
+	for name, packet := range map[string][]byte{
+		"empty":            {},
+		"short":            header(stunBindingRequestType, stunMagicCookie)[:stunHeaderLength-1],
+		"garbage":          []byte("not a stun packet at all here"),
+		"wrong cookie":     header(stunBindingRequestType, stunMagicCookie+1),
+		"binding response": header(stunBindingSuccessType, stunMagicCookie),
+	} {
+		if stunReplies(t, target, packet) {
+			t.Errorf("%s packet got a reply", name)
+		}
 	}
 }
 
@@ -176,29 +209,13 @@ func TestStunValidatesMessageAndAttributeLengths(t *testing.T) {
 		{"oversized attribute", 4, []byte{0x80, 0x22, 0xff, 0xff}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
 			packet := make([]byte, stunHeaderLength, stunHeaderLength+len(tc.body))
 			binary.BigEndian.PutUint16(packet[0:2], stunBindingRequestType)
 			binary.BigEndian.PutUint16(packet[2:4], tc.declared)
 			binary.BigEndian.PutUint32(packet[4:8], stunMagicCookie)
 			packet = append(packet, tc.body...)
-			if _, err := conn.WriteToUDP(packet, srv.localAddr().(*net.UDPAddr)); err != nil {
-				t.Fatal(err)
-			}
-			if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
-				t.Fatal(err)
-			}
-			_, _, err = conn.ReadFromUDP(make([]byte, stunMaxPacketLength))
-			if tc.valid {
-				if err != nil {
-					t.Fatalf("valid request failed: %v", err)
-				}
-			} else if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
-				t.Fatalf("malformed request should time out, got %v", err)
+			if got := stunReplies(t, srv.localAddr().(*net.UDPAddr), packet); got != tc.valid {
+				t.Fatalf("server replied = %v, want %v", got, tc.valid)
 			}
 		})
 	}

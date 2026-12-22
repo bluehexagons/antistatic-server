@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -197,45 +198,52 @@ func TestAccountAPIOriginConfiguration(t *testing.T) {
 	}
 }
 
-func TestAccountGrantRedemptionCountsTowardLongPoll(t *testing.T) {
-	redeemed := make(chan time.Time, 1)
-	db := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(1100 * time.Millisecond)
-		redeemed <- time.Now()
-		_ = json.NewEncoder(w).Encode(accountBinding{
-			ID: "qg_00000000000000000000000000000001", ExpiresAt: time.Now().Add(time.Minute),
-		})
-	}))
-	t.Cleanup(db.Close)
+type roundTripFunc func(*http.Request) (*http.Response, error)
 
-	h := newTestLobbyHandler()
-	h.Config.Service.CompatibilityID = "antistatic-v1"
-	var err error
-	h.Accounts, err = newAccountAPI(db.URL, "test_relay_credential_for_account_db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload := `{"queue":"account-quickplay","port":45860,"client_version":"0.11.0",
-		"compatibility_id":"antistatic-v1","metadata":{"character":"Carbon"},
-		"registration_token":"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-		"queue_grant":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
-	path := "https://relay.example" + apiPrefix + "/matchmaking/First?wait=1"
-	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "198.51.100.11:1234"
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	select {
-	case at := <-redeemed:
-		if elapsed := time.Since(at); elapsed >= 750*time.Millisecond {
-			t.Fatalf("relay waited %s after grant redemption consumed the poll budget", elapsed)
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAccountGrantRedemptionCountsTowardLongPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestLobbyHandler()
+		h.Config.Service.CompatibilityID = "antistatic-v1"
+		var err error
+		h.Accounts, err = newAccountAPI("https://accounts.example", "test_relay_credential_for_account_db")
+		if err != nil {
+			t.Fatal(err)
 		}
-	default:
-		t.Fatalf("grant redemption did not run: %d %s", w.Code, w.Body.String())
-	}
-	if w.Code != http.StatusOK || decodeMatchmakingResponse(t, w).Status != "waiting" {
-		t.Fatalf("ticket did not return waiting: %d %s", w.Code, w.Body.String())
-	}
+		var redemption time.Duration
+		h.Accounts.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			time.Sleep(redemption)
+			w := httptest.NewRecorder()
+			err := json.NewEncoder(w).Encode(accountBinding{
+				ID: "qg_00000000000000000000000000000001", ExpiresAt: time.Now().Add(time.Minute),
+			})
+			return w.Result(), err
+		})
+		for _, test := range []struct{ redemption, want time.Duration }{
+			{300 * time.Millisecond, time.Second},
+			{1100 * time.Millisecond, 1100 * time.Millisecond},
+		} {
+			redemption = test.redemption
+			payload := `{"queue":"account-quickplay","port":45860,"client_version":"0.11.0",
+				"compatibility_id":"antistatic-v1","metadata":{"character":"Carbon"},
+				"registration_token":"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+				"queue_grant":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
+			path := "https://relay.example" + apiPrefix + "/matchmaking/After" + redemption.String() + "?wait=1"
+			req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = "198.51.100.11:1234"
+			w := httptest.NewRecorder()
+			started := time.Now()
+			h.ServeHTTP(w, req)
+			if elapsed := time.Since(started); elapsed != test.want {
+				t.Errorf("one-second poll with a %v redemption took %v, want %v", redemption, elapsed, test.want)
+			}
+			if w.Code != http.StatusOK || decodeMatchmakingResponse(t, w).Status != "waiting" {
+				t.Fatalf("ticket did not return waiting: %d %s", w.Code, w.Body.String())
+			}
+		}
+	})
 }
 
 func TestAccountPrepareSkipsRedeemWhenCanceledAndSeparatesInflight(t *testing.T) {
