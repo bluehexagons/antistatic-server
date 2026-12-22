@@ -61,12 +61,37 @@ func TestLoadConfigReportsSpecificInvalidField(t *testing.T) {
 		{contents: `{"events":[{"id":"weekly","name":"Weekly","region":"Global","weekday":"Sunday","start_hour_utc":1,"start_minute_utc":0,"duration":"30s"}]}`, want: "whole number of minutes"},
 		{contents: `{"events":[{"id":"weekly","name":"Weekly","region":"Global","weekday":"Sunday","start_hour_utc":1,"start_minute_utc":0,"duration":"90s"}]}`, want: "whole number of minutes"},
 		{contents: `{"service":{"name":"  "}}`, want: "service.name"},
+		{contents: `{"events":[{"id":"weekly","name":"Weekly","weekday":"Sunday","start_hour_utc":1,"duration":"1h"}]}`, want: "events[0].region"},
+		{contents: `{"events":[{"id":"weekly","name":"Weekly","region":"Global","start_hour_utc":1,"duration":"1h"}]}`, want: "events[0].weekday"},
+		{contents: `{"events":[{"id":"weekly","name":"Weekly","region":"Global","weekday":"Sunday","duration":"1h"}]}`, want: "events[0].start_hour_utc"},
+		{contents: `{"events":[{"id":"weekly","name":"Weekly","region":"Global","weekday":"Sunday","start_hour_utc":1}]}`, want: "events[0].duration"},
+		{contents: `{"events":[{"id":"weekly","title":"Weekly"}]}`, want: `unknown field "title"`},
+		{contents: `{"events":[null]}`, want: "events[0].id"},
 	}
 	for _, test := range tests {
 		_, err := LoadConfig(writeTestConfig(t, test.contents))
 		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("LoadConfig(%s) error = %v, want containing %q", test.contents, err, test.want)
 		}
+	}
+}
+
+func TestLoadConfigEventsReplaceDefaults(t *testing.T) {
+	config, err := LoadConfig(writeTestConfig(t, `{
+  "events": [{"id": "weekly", "name": "Weekly", "region": "Global", "weekday": "friday", "start_hour_utc": 0, "duration": "30m"}]
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []QueueEventConfig{{
+		ID: "weekly", Name: "Weekly", Region: "Global",
+		Weekday: ConfigWeekday(time.Friday), Duration: ConfigDuration(30 * time.Minute),
+	}}
+	if !reflect.DeepEqual(config.Events, want) {
+		t.Fatalf("events = %#v, want only the configured entry %#v", config.Events, want)
+	}
+	if !reflect.DeepEqual(DefaultConfig().Events[0].Region, "Americas") {
+		t.Fatal("loading a profile changed the bundled events")
 	}
 }
 

@@ -115,6 +115,22 @@ type QueueEventConfig struct {
 	Duration       ConfigDuration `json:"duration"`
 }
 
+// UnmarshalJSON decodes an entry on its own. The profile overlays a populated
+// default list, so decoding in place would fill a field the entry omits from
+// whichever bundled event shares its position. A missing weekday or hour keeps
+// an out-of-range value for validateConfig to report by name.
+func (event *QueueEventConfig) UnmarshalJSON(data []byte) error {
+	type fields QueueEventConfig
+	value := fields{Weekday: -1, StartHourUTC: -1}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields() // The outer decoder's setting does not reach here.
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	*event = QueueEventConfig(value)
+	return nil
+}
+
 // Config contains game-facing policy. Listener, TLS, storage, proxy, and
 // credential settings remain deployment configuration.
 type Config struct {
@@ -208,7 +224,7 @@ func validateConfig(config Config) error {
 			return fmt.Errorf("%s.region must contain 1-%d bytes", field, maxEventRegionLength)
 		}
 		if event.Weekday.Weekday() < time.Sunday || event.Weekday.Weekday() > time.Saturday {
-			return fmt.Errorf("%s.weekday is invalid", field)
+			return fmt.Errorf("%s.weekday must be a weekday name", field)
 		}
 		if event.StartHourUTC < 0 || event.StartHourUTC > 23 {
 			return fmt.Errorf("%s.start_hour_utc must be between 0 and 23", field)
