@@ -504,16 +504,22 @@ func TestRateLimiterGroupsIPv6Prefix(t *testing.T) {
 	rl := newRateLimiter(1, 1, time.Minute)
 	defer rl.Stop()
 
-	if !rl.allow("2001:db8:abcd::1") {
-		t.Fatal("first IPv6 request should be allowed")
+	for _, test := range []struct {
+		name, ip string
+		want     bool
+	}{
+		{"first address", "2001:db8:abcd:1200::1", true},
+		{"same subnet", "2001:db8:abcd:1200::2", false},
+		{"last subnet of the same /56", "2001:db8:abcd:12ff::1", false},
+		{"next /56", "2001:db8:abcd:1300::1", true},
+	} {
+		if got := rl.allow(test.ip); got != test.want {
+			t.Errorf("%s allowed = %v, want %v", test.name, got, test.want)
+		}
 	}
-	if rl.allow("2001:db8:abcd::2") {
-		t.Fatal("second address in the same IPv6 /64 should share the rate-limit bucket")
+	if clients := 1 << (ipv6ClientPrefix - 48); clients*maxMatchmakingTagLeasesPerIP > maxMatchmakingTagLeases/2 {
+		t.Errorf("a /48 counts as %d clients, enough to lease most of the %d tags", clients, maxMatchmakingTagLeases)
 	}
-	if !rl.allow("2001:db8:abce::1") {
-		t.Fatal("different IPv6 /64 should have its own bucket")
-	}
-
 }
 
 func TestSecurityHeadersCleansPathBeforeCORS(t *testing.T) {

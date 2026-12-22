@@ -148,7 +148,9 @@ To keep memory and CPU bounded under abusive traffic, the server enforces fixed 
 Each client may send 120 requests at once, refilling at 60 per minute, and 120
 STUN requests, refilling at 300 per minute. Report endpoints have an additional
 [limit of their own](#report-collection-api). These limits and the tag-lease
-limit count an IPv6 client by its /64 prefix.
+limit count an IPv6 client by its /56 prefix, the least that providers are
+advised to give each home. Homes that get less share these limits with their
+neighbors, as IPv4 clients behind one address do.
 
 When a capacity limit is reached, new state-creating requests return `503 Service Unavailable`; existing tickets and lobby members can continue to refresh until they expire or are deleted.
 At lobby capacity, admission checks for expired lobbies at most once per second.

@@ -216,7 +216,7 @@ func (s *matchmakingSimulation) nextRequest() func() {
 	}
 	r := httptest.NewRequest(method, target, bytes.NewReader(data))
 	r.Header.Set("Content-Type", "application/json")
-	r.RemoteAddr = s.pick("198.51.100.1:9", "198.51.100.2:9", "198.51.100.3:9", "[2001:db8::1]:9", "[2001:db8:0:1::1]:9")
+	r.RemoteAddr = s.pick("198.51.100.1:9", "198.51.100.2:9", "198.51.100.3:9", "[2001:db8::1]:9", "[2001:db8:0:100::1]:9")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if tokens := s.tokens[queue+ticket]; len(tokens) > 0 && s.random.IntN(3) > 0 {

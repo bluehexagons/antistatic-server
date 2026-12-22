@@ -226,8 +226,14 @@ func (rl *rateLimiter) available(b *bucket, now time.Time) float64 {
 	return min(rl.burst, b.tokens+refill)
 }
 
+// ipv6ClientPrefix is how much of an IPv6 address identifies one client. A /56
+// is the least that providers are advised to give each home. Counting by /64
+// instead would make 65,536 clients out of the /48 that comes with a free tunnel,
+// enough to hold every tag lease and lobby on the server.
+const ipv6ClientPrefix = 56
+
 // rateLimitKey canonicalizes IPv4/IPv4-mapped addresses and aggregates
-// non-loopback IPv6 addresses to their /64 prefix so one allocation cannot
+// non-loopback IPv6 addresses to their client prefix so one allocation cannot
 // fan out across unlimited rate-limit buckets or shard slots.
 func rateLimitKey(ip string) string {
 	parsed := net.ParseIP(ip)
@@ -240,7 +246,7 @@ func rateLimitKey(ip string) string {
 	if parsed.IsLoopback() {
 		return parsed.String()
 	}
-	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	return fmt.Sprintf("%s/%d", parsed.Mask(net.CIDRMask(ipv6ClientPrefix, 128)), ipv6ClientPrefix)
 }
 
 // allow spends one of an address's tokens.

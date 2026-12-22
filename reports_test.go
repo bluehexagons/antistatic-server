@@ -284,10 +284,10 @@ func TestReportEndpointsRateLimitIPv6ByPrefix(t *testing.T) {
 		handler                  http.HandlerFunc
 		want                     int
 	}{
-		{"first address", "[2001:db8:1:2::1]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusCreated},
-		{"same /64", "[2001:db8:1:2:ffff::2]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusTooManyRequests},
-		{"another /64", "[2001:db8:1:3::1]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusCreated},
-		{"another endpoint", "[2001:db8:1:2::1]:1234", "/1.2.3/reports/feedback", feedback, api.feedback, http.StatusCreated},
+		{"first address", "[2001:db8:1:200::1]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusCreated},
+		{"same /56", "[2001:db8:1:2ff::2]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusTooManyRequests},
+		{"another /56", "[2001:db8:1:300::1]:1234", "/1.2.3/reports/crash", crash, api.crash, http.StatusCreated},
+		{"another endpoint", "[2001:db8:1:200::1]:1234", "/1.2.3/reports/feedback", feedback, api.feedback, http.StatusCreated},
 	} {
 		request := postJSON(test.path, test.body)
 		request.RemoteAddr = test.remote
