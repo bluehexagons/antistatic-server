@@ -278,6 +278,13 @@ func acmeHTTPHandler(mgr *autocert.Manager, domain string) http.Handler {
 	})))
 }
 
+// addressInUse also recognizes Windows' WSAEADDRINUSE. The syscall package has
+// no name for it, and its EADDRINUSE is a placeholder there that never matches.
+func addressInUse(err error) bool {
+	const wsaAddressInUse = syscall.Errno(10048)
+	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaAddressInUse)
+}
+
 // httpErrorLog adds net/http's own messages to the structured log without the
 // peer addresses they mention. Most are scanners failing the TLS handshake.
 type httpErrorLog struct{}
@@ -364,7 +371,7 @@ func serve(ctx context.Context, httpHandler http.Handler, mgr *autocert.Manager)
 	if stunPort > 0 {
 		var err error
 		stun, err = startStunServer(stunHost, stunPort)
-		if errors.Is(err, syscall.EADDRINUSE) {
+		if addressInUse(err) {
 			return fmt.Errorf("STUN listen: %w (one process per host can own this UDP port; start the others with -stun-port 0)", err)
 		}
 		if err != nil {
