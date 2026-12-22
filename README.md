@@ -418,6 +418,8 @@ records and expired data. Readers tolerate an incomplete final line. Crash and
 coarse netplay reports are retained 90 days, feedback 365 days, and metrics 30 days.
 A record dated ahead of the server's clock is kept until a later record expires,
 so starting before the clock synchronizes does not delete stored reports.
+Compaction needs free disk space for a copy of each file. If it fails, the
+server logs the error, keeps running, and tries again five minutes later.
 
 Records contain only a random server report ID, a server time rounded to 15
 minutes, app version, and the documented typed fields. The store never adds
