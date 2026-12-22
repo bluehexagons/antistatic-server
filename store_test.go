@@ -416,7 +416,7 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 
 	handler := newTestLobbyHandler()
 	handler.Store = store
-	handler.nextStoreCompaction = now.Add(tickInterval)
+	store.nextCompaction = now.Add(tickInterval)
 	handler.maintainAt(now)
 	data, err := os.ReadFile(store.collectionPath(crashCollection))
 	if err != nil {
@@ -428,8 +428,8 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 
 	now = now.Add(tickInterval)
 	handler.maintainAt(now)
-	if want := now.Add(storeCompactionInterval); !handler.nextStoreCompaction.Equal(want) {
-		t.Fatalf("next compaction = %v, want %v", handler.nextStoreCompaction, want)
+	if want := now.Add(storeCompactionInterval); !store.nextCompaction.Equal(want) {
+		t.Fatalf("next compaction = %v, want %v", store.nextCompaction, want)
 	}
 	data, err = os.ReadFile(store.collectionPath(crashCollection))
 	if err != nil {
@@ -440,38 +440,54 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 	}
 }
 
-func TestMaintenanceCompactionFailureBacksOff(t *testing.T) {
-	store, err := newReportStore(t.TempDir())
+// A full disk is the likeliest reason for a failure, and matchmaking does not
+// need one that has room.
+func TestStoreOpensWhenItCannotCompact(t *testing.T) {
+	root := t.TempDir()
+	store, err := newReportStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := store.appendCrash(validCrashRequest("random-event-before")); err != nil {
+		t.Fatal(err)
+	}
+	blocked := store.collectionPath(crashCollection) + ".tmp"
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := captureLog(t)
+	store, err = newReportStore(root)
+	if err != nil {
+		t.Fatalf("a store that cannot be compacted was refused: %v", err)
+	}
+	if record := logs.await(t, "Report compaction failed"); record.Level != "ERROR" {
+		t.Fatalf("failed compaction logged %+v, want an error", record)
+	}
+	if _, _, err := store.appendCrash(validCrashRequest("random-event-after")); err != nil {
+		t.Fatal(err)
+	}
+
 	handler := newTestLobbyHandler()
 	handler.Store = store
-	now := roundedStoreTime(time.Now())
-	missingPath := store.collectionPath(performanceCollection)
-	if err := os.Remove(missingPath); err != nil {
-		t.Fatal(err)
+	retryAt := store.nextCompaction
+	if wait := time.Until(retryAt); wait <= 0 || wait > storeCompactionRetryInterval {
+		t.Fatalf("next compaction is in %v, want a retry within %v", wait, storeCompactionRetryInterval)
 	}
-	handler.maintainAt(now)
-	retryAt := now.Add(storeCompactionRetryInterval)
-	if !handler.nextStoreCompaction.Equal(retryAt) {
-		t.Fatalf("next compaction after a failure = %v, want %v", handler.nextStoreCompaction, retryAt)
-	}
-	file, err := os.OpenFile(missingPath, os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
+	if err := os.Remove(blocked); err != nil {
 		t.Fatal(err)
 	}
 	// Sweeps continue in the meantime without rewriting a possibly full disk.
-	handler.maintainAt(now.Add(tickInterval))
-	if !handler.nextStoreCompaction.Equal(retryAt) {
-		t.Fatalf("compaction was retried after one tick; next = %v", handler.nextStoreCompaction)
+	handler.maintainAt(retryAt.Add(-time.Second))
+	if !store.nextCompaction.Equal(retryAt) {
+		t.Fatalf("compaction was retried early; next = %v", store.nextCompaction)
 	}
 	handler.maintainAt(retryAt)
-	if want := retryAt.Add(storeCompactionInterval); !handler.nextStoreCompaction.Equal(want) {
-		t.Fatalf("next compaction after the retry = %v, want %v", handler.nextStoreCompaction, want)
+	if want := retryAt.Add(storeCompactionInterval); !store.nextCompaction.Equal(want) {
+		t.Fatalf("next compaction after the retry = %v, want %v", store.nextCompaction, want)
+	}
+	if records, err := store.crashes(); err != nil || len(records) != 2 || store.counts[crashCollection] != 2 {
+		t.Fatalf("the retry kept %d records, %v, and counts %d, want 2", len(records), err, store.counts[crashCollection])
 	}
 }
 

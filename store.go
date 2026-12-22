@@ -25,6 +25,9 @@ const (
 	netplayQueueSize   = 64
 	netplayMaxAttempts = 2
 	netplayRetryDelay  = 10 * time.Millisecond
+
+	storeCompactionInterval      = 24 * time.Hour
+	storeCompactionRetryInterval = 5 * time.Minute
 )
 
 // storeLimits bounds a collection. Reaching either limit drops the oldest
@@ -215,6 +218,7 @@ type reportStore struct {
 	openAppend     func(string) (appendFile, error)
 	eventDigestKey [32]byte
 	eventDigests   map[storeCollection]map[string]string
+	nextCompaction time.Time // Only used by maintain.
 	now            func() time.Time
 }
 
@@ -266,9 +270,7 @@ func newReportStoreForFeatures(root string, features FeatureConfig) (*reportStor
 			return nil, fmt.Errorf("close %s collection: %w", collection, err)
 		}
 	}
-	if err := store.Compact(time.Now()); err != nil {
-		return nil, err
-	}
+	store.maintain(time.Now())
 	return store, nil
 }
 
@@ -736,6 +738,20 @@ func (s *reportStore) compactCollectionLocked(collection storeCollection, now ti
 		return rewriteRecordsLocked[netplayRecord](s, collection, now, s.limits)
 	default:
 		return errors.New("unknown report collection")
+	}
+}
+
+// maintain compacts the store when it is due. Compaction needs free disk space,
+// and reports are a side job, so a failure is retried instead of being returned:
+// it must not keep the server from starting.
+func (s *reportStore) maintain(now time.Time) {
+	if now.Before(s.nextCompaction) {
+		return
+	}
+	s.nextCompaction = now.Add(storeCompactionInterval)
+	if err := s.Compact(now); err != nil {
+		slog.Error("Report compaction failed", "error", err)
+		s.nextCompaction = now.Add(storeCompactionRetryInterval)
 	}
 }
 

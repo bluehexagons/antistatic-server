@@ -331,7 +331,6 @@ type lobbyHandler struct {
 	Store                *reportStore
 	Accounts             *accountAPI
 	stopping             <-chan struct{} // Closed when the process is asked to exit.
-	nextStoreCompaction  time.Time
 }
 
 func newLobbyHandler(config Config) *lobbyHandler {
@@ -485,15 +484,9 @@ func (h *lobbyHandler) sweepExpired(now time.Time) {
 
 func (h *lobbyHandler) maintainAt(now time.Time) {
 	h.sweepExpired(now)
-	if h.Store == nil || now.Before(h.nextStoreCompaction) {
-		return
+	if h.Store != nil {
+		h.Store.maintain(now)
 	}
-	if err := h.Store.Compact(now); err != nil {
-		slog.Error("Periodic report compaction failed", "error", err)
-		h.nextStoreCompaction = now.Add(storeCompactionRetryInterval)
-		return
-	}
-	h.nextStoreCompaction = now.Add(storeCompactionInterval)
 }
 
 func (h *lobbyHandler) Stop() {
@@ -561,8 +554,6 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // tickInterval bounds how long expired state, and any addresses in it, outlives
 // its deadline. Sweeping completely full tables takes about 25 ms.
 const tickInterval = 30 * time.Second
-const storeCompactionInterval = 24 * time.Hour
-const storeCompactionRetryInterval = 5 * time.Minute
 
 type lobbyCheckInBody struct {
 	clientIdentity

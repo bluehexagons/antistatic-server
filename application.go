@@ -81,10 +81,6 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 	lobby.Config = config.Game
 	lobby.Store = config.Store
 	lobby.Accounts = config.Accounts
-	if config.Store != nil {
-		// Opening the store already compacted it.
-		lobby.nextStoreCompaction = time.Now().Add(storeCompactionInterval)
-	}
 	reportLimiter := newRateLimiter(10, 20, time.Minute)
 	api := reportAPI{store: config.Store, limiter: reportLimiter, config: config.Game}
 	mux := http.NewServeMux()
