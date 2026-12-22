@@ -73,9 +73,7 @@ func serveHealth(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if err := json.NewEncoder(w).Encode(lobby.healthResponse()); err != nil {
-		slog.Error("Health JSON response failed", "error", err)
-	}
+	_ = json.NewEncoder(w).Encode(lobby.healthResponse())
 }
 
 var healthHTMLTemplate = template.Must(template.New("health").Parse(`<!doctype html>
@@ -140,14 +138,25 @@ func serveHealthHTML(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	data := struct {
+	writeHTML(w, healthHTMLTemplate, struct {
 		healthResponse
 		ServiceName string
-	}{healthResponse: lobby.healthResponse(), ServiceName: lobby.Config.Service.Name}
-	if err := healthHTMLTemplate.Execute(w, data); err != nil {
-		slog.Error("Health HTML response failed", "error", err)
+	}{healthResponse: lobby.healthResponse(), ServiceName: lobby.Config.Service.Name})
+}
+
+// writeHTML renders a page before sending any of it. Rendering fails only
+// because of a bug, which is logged. Sending fails when the client leaves, with
+// an error that names its address, which must not be.
+func writeHTML(w http.ResponseWriter, page *template.Template, data any) {
+	var body bytes.Buffer
+	if err := page.Execute(&body, data); err != nil {
+		slog.Error("Page rendering failed", "error", err)
+		http.Error(w, "Page unavailable", http.StatusInternalServerError)
+		return
 	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	_, _ = w.Write(body.Bytes())
 }
 
 func main() {

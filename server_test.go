@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"html/template"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -702,6 +705,39 @@ func TestHealthHTMLEndpoint(t *testing.T) {
 	}
 	if strings.Contains(body, "<script") {
 		t.Fatal("HTML health view should not contain scripts")
+	}
+	if got := rec.Header().Get("Content-Length"); got != strconv.Itoa(len(body)) {
+		t.Fatalf("HTML health view declares %s bytes and sends %d", got, len(body))
+	}
+}
+
+type disconnectedWriter struct{ http.ResponseWriter }
+
+func (disconnectedWriter) Write([]byte) (int, error) {
+	return 0, &net.OpError{Op: "write", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 51234}, Err: syscall.EPIPE}
+}
+
+// Writing to a client that has left fails with an error that names its address.
+func TestHealthDoesNotLogClientsThatLeave(t *testing.T) {
+	handler := newTestLobbyHandler()
+	logs := captureLog(t)
+	request := httptest.NewRequest(http.MethodGet, "/health", nil)
+	serveHealth(handler, disconnectedWriter{httptest.NewRecorder()}, request)
+	serveHealthHTML(handler, disconnectedWriter{httptest.NewRecorder()}, request)
+	if len(logs.records) != 0 {
+		t.Fatalf("a client that left was logged: %+v", logs.records)
+	}
+}
+
+func TestFailedPageIsLoggedAndNotSent(t *testing.T) {
+	logs := captureLog(t)
+	rec := httptest.NewRecorder()
+	writeHTML(rec, template.Must(template.New("broken").Parse("<p>started{{.Missing}}")), struct{}{})
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "started") {
+		t.Fatalf("failed page = %d, %q, want only an error", rec.Code, rec.Body.String())
+	}
+	if len(logs.records) != 1 || logs.records[0].Level != "ERROR" {
+		t.Fatalf("failed page logged %+v, want one error", logs.records)
 	}
 }
 

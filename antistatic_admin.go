@@ -14,11 +14,11 @@ func (admin *adminServer) gameplay(w http.ResponseWriter, _ *http.Request) {
 	if admin.store != nil {
 		records, err := admin.store.gameplay()
 		if err != nil {
-			adminReadError(w)
+			adminReadError(w, err)
 			return
 		}
 		data.GameplayCount = len(records)
 		data.Gameplay = latestRecords(records)
 	}
-	executeAdminTemplate(w, adminGameplayTemplate, data)
+	writeHTML(w, adminGameplayTemplate, data)
 }

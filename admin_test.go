@@ -173,10 +173,14 @@ func TestAdminCategoryReadsAndStorageErrors(t *testing.T) {
 		}
 	}
 	for _, target := range []string{"/admin/", "/admin/feedback"} {
+		logs := captureLog(t)
 		recorder := httptest.NewRecorder()
 		admin.ServeHTTP(recorder, adminRequest(http.MethodGet, target, "operator", "password", true))
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "storage unavailable") {
 			t.Fatalf("storage error %s response = %d: %s", target, recorder.Code, recorder.Body.String())
+		}
+		if len(logs.records) != 1 || logs.records[0].Level != "ERROR" || !strings.Contains(logs.records[0].Error, "feedback.jsonl") {
+			t.Fatalf("storage error %s logged %+v, want the cause", target, logs.records)
 		}
 	}
 }

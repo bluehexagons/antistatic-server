@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -164,13 +165,6 @@ func (admin *adminServer) pageData() adminPageData {
 	return data
 }
 
-func executeAdminTemplate(w http.ResponseWriter, tmpl *template.Template, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, data); err != nil {
-		http.Error(w, "Admin page unavailable", http.StatusInternalServerError)
-	}
-}
-
 func (admin *adminServer) overview(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/admin/" {
 		http.NotFound(w, r)
@@ -181,13 +175,13 @@ func (admin *adminServer) overview(w http.ResponseWriter, r *http.Request) {
 		for i := range data.Sections {
 			count, err := admin.store.count(data.Sections[i].collection)
 			if err != nil {
-				adminReadError(w)
+				adminReadError(w, err)
 				return
 			}
 			data.Sections[i].Count = count
 		}
 	}
-	executeAdminTemplate(w, adminOverviewTemplate, data)
+	writeHTML(w, adminOverviewTemplate, data)
 }
 
 func (admin *adminServer) style(w http.ResponseWriter, _ *http.Request) {
@@ -200,13 +194,13 @@ func (admin *adminServer) crashes(w http.ResponseWriter, _ *http.Request) {
 	if admin.store != nil {
 		records, err := admin.store.crashes()
 		if err != nil {
-			adminReadError(w)
+			adminReadError(w, err)
 			return
 		}
 		data.CrashCount = len(records)
 		data.Crashes = latestRecords(records)
 	}
-	executeAdminTemplate(w, adminCrashTemplate, data)
+	writeHTML(w, adminCrashTemplate, data)
 }
 
 func (admin *adminServer) crashDetail(w http.ResponseWriter, r *http.Request) {
@@ -216,12 +210,12 @@ func (admin *adminServer) crashDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	records, err := admin.store.crashes()
 	if err != nil {
-		adminReadError(w)
+		adminReadError(w, err)
 		return
 	}
 	for _, record := range records {
 		if record.ID == r.PathValue("id") {
-			executeAdminTemplate(w, adminCrashDetailTemplate, record)
+			writeHTML(w, adminCrashDetailTemplate, record)
 			return
 		}
 	}
@@ -233,13 +227,13 @@ func (admin *adminServer) feedback(w http.ResponseWriter, _ *http.Request) {
 	if admin.store != nil {
 		records, err := admin.store.feedback()
 		if err != nil {
-			adminReadError(w)
+			adminReadError(w, err)
 			return
 		}
 		data.FeedbackCount = len(records)
 		data.Feedback = latestRecords(records)
 	}
-	executeAdminTemplate(w, adminFeedbackTemplate, data)
+	writeHTML(w, adminFeedbackTemplate, data)
 }
 
 func (admin *adminServer) feedbackDetail(w http.ResponseWriter, r *http.Request) {
@@ -249,12 +243,12 @@ func (admin *adminServer) feedbackDetail(w http.ResponseWriter, r *http.Request)
 	}
 	records, err := admin.store.feedback()
 	if err != nil {
-		adminReadError(w)
+		adminReadError(w, err)
 		return
 	}
 	for _, record := range records {
 		if record.ID == r.PathValue("id") {
-			executeAdminTemplate(w, adminFeedbackDetailTemplate, record)
+			writeHTML(w, adminFeedbackDetailTemplate, record)
 			return
 		}
 	}
@@ -266,13 +260,13 @@ func (admin *adminServer) performance(w http.ResponseWriter, _ *http.Request) {
 	if admin.store != nil {
 		records, err := admin.store.performance()
 		if err != nil {
-			adminReadError(w)
+			adminReadError(w, err)
 			return
 		}
 		data.PerformanceCount = len(records)
 		data.Performance = latestRecords(records)
 	}
-	executeAdminTemplate(w, adminPerformanceTemplate, data)
+	writeHTML(w, adminPerformanceTemplate, data)
 }
 
 func (admin *adminServer) netplay(w http.ResponseWriter, _ *http.Request) {
@@ -280,15 +274,16 @@ func (admin *adminServer) netplay(w http.ResponseWriter, _ *http.Request) {
 	if admin.store != nil {
 		records, err := admin.store.netplay()
 		if err != nil {
-			adminReadError(w)
+			adminReadError(w, err)
 			return
 		}
 		data.NetplayCount = len(records)
 		data.Netplay = latestRecords(records)
 	}
-	executeAdminTemplate(w, adminNetplayTemplate, data)
+	writeHTML(w, adminNetplayTemplate, data)
 }
 
-func adminReadError(w http.ResponseWriter) {
+func adminReadError(w http.ResponseWriter, err error) {
+	slog.Error("Stored reports could not be read", "error", err)
 	http.Error(w, "Report storage unavailable", http.StatusServiceUnavailable)
 }
