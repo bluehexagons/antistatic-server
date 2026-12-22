@@ -800,6 +800,22 @@ docker build --build-arg BUILD_VERSION="$(git rev-parse HEAD)" -t antistatic-ser
 docker run -p 80:80 -p 443:443 antistatic-server
 ```
 
+The server tells players the address their opponent connected from, so it has
+to see real client addresses. Published ports can hide them: Docker Desktop,
+rootless engines, and Docker's default network for IPv6 clients all substitute
+an address of their own. Players then cannot reach each other, share a single
+rate limit, and receive each other's LAN addresses as if they were on one
+network. On Linux, use the host's network instead of `-p`. The STUN responder
+needs it for the same reason:
+
+```bash
+docker run --network host antistatic-server -stun-port 3478
+```
+
+Anywhere else, forward HTTP through a [reverse proxy](#reverse-proxy-setup) that
+sees the clients. The `endpoint` in a
+[lobby response](#lobby-check-in-response) is the address the server saw.
+
 Mount a customized game profile read-only and select it explicitly:
 
 ```bash
