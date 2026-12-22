@@ -162,6 +162,7 @@ type Match struct {
 }
 
 type MatchmakingQueue struct {
+	lastActive            time.Time
 	Attempts              int64
 	Matches               int64
 	AverageMatchWaitMs    int64
@@ -947,55 +948,62 @@ func (h *lobbyHandler) matchmakingPairResponseLocked(ticket *MatchmakingTicket, 
 }
 
 func (h *lobbyHandler) recordMatchmakingQueueWaitLocked(match *Match, first, second *MatchmakingTicket) {
-	stats := h.queueStatsLocked(first.pool())
-	if stats == nil {
-		return
-	}
+	stats := h.queueStatsLocked(first.pool(), match.CreatedAt)
 	waitMs := max(0, (match.CreatedAt.Sub(first.CreatedAt).Milliseconds()+match.CreatedAt.Sub(second.CreatedAt).Milliseconds())/2)
 	stats.Matches++
 	stats.AverageMatchWaitMs += (waitMs - stats.AverageMatchWaitMs) / stats.Matches
 }
 
-func (h *lobbyHandler) queueStatsLocked(queueKey matchmakingPool) *MatchmakingQueue {
-	if h.Queues[queueKey] == nil {
+// queueStatsLocked returns a pool's statistics for recording an event. Every
+// pair of friends and every game version adds a pool, so a full table makes
+// room by forgetting the one that has gone longest without an event.
+func (h *lobbyHandler) queueStatsLocked(pool matchmakingPool, now time.Time) *MatchmakingQueue {
+	stats := h.Queues[pool]
+	if stats == nil {
 		if len(h.Queues) >= maxMatchmakingQueues {
-			return nil
+			h.forgetIdlestQueueLocked()
 		}
-		h.Queues[queueKey] = &MatchmakingQueue{}
+		stats = &MatchmakingQueue{}
+		h.Queues[pool] = stats
 	}
-	return h.Queues[queueKey]
+	stats.lastActive = now
+	return stats
+}
+
+func (h *lobbyHandler) forgetIdlestQueueLocked() {
+	var idlest matchmakingPool
+	var oldest *MatchmakingQueue
+	for pool, stats := range h.Queues {
+		if oldest == nil || stats.lastActive.Before(oldest.lastActive) {
+			idlest, oldest = pool, stats
+		}
+	}
+	delete(h.Queues, idlest)
 }
 
 func (h *lobbyHandler) recordMatchmakingAttemptLocked(pool matchmakingPool, now time.Time) {
 	h.Metrics.recordMatchmakingAttempt(now)
-	if stats := h.queueStatsLocked(pool); stats != nil {
-		stats.Attempts++
-	}
+	h.queueStatsLocked(pool, now).Attempts++
 }
 
 func (h *lobbyHandler) recordQueueCancellationLocked(ticket *MatchmakingTicket, now time.Time) {
 	h.Metrics.recordQueueCancellation(now)
-	if stats := h.queueStatsLocked(ticket.pool()); stats != nil {
-		stats.Cancellations++
-	}
+	h.queueStatsLocked(ticket.pool(), now).Cancellations++
 }
 
 func (h *lobbyHandler) recordQueueExpirationLocked(ticket *MatchmakingTicket, now time.Time) {
 	h.Metrics.recordQueueExpiration(now)
-	if stats := h.queueStatsLocked(ticket.pool()); stats != nil {
-		stats.Expirations++
-	}
+	h.queueStatsLocked(ticket.pool(), now).Expirations++
 }
 
 func (h *lobbyHandler) recordMatchmakingOutcomeLocked(ticket *MatchmakingTicket, event string, now time.Time) {
 	h.Metrics.recordMatchmakingOutcome(now, event)
-	if stats := h.queueStatsLocked(ticket.pool()); stats != nil {
-		switch event {
-		case "match_connected":
-			stats.SuccessfulConnections++
-		case "match_connect_failed", "match_handshake_failed":
-			stats.FailedConnections++
-		}
+	stats := h.queueStatsLocked(ticket.pool(), now)
+	switch event {
+	case "match_connected":
+		stats.SuccessfulConnections++
+	case "match_connect_failed", "match_handshake_failed":
+		stats.FailedConnections++
 	}
 }
 

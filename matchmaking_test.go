@@ -547,6 +547,27 @@ func TestMatchmakingWaitingResponseIncludesQueueWaits(t *testing.T) {
 	}
 }
 
+func TestQueueStatisticsFollowActivePoolsAtCapacity(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Now()
+	busy, idle := testPool("busy"), testPool("idle")
+	h.recordMatchmakingAttemptLocked(busy, now)
+	h.recordMatchmakingAttemptLocked(idle, now.Add(time.Millisecond))
+	for i := range maxMatchmakingQueues - 2 {
+		h.recordMatchmakingAttemptLocked(testPool(strconv.Itoa(i)), now.Add(time.Second))
+	}
+	h.recordMatchmakingAttemptLocked(busy, now.Add(time.Minute))
+
+	body := matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}}
+	response := decodeMatchmakingResponse(t, serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", body))
+	if response.Queue == nil || response.Queue.QueueAttemptCount != 1 {
+		t.Fatalf("new pool statistics = %#v, want its first attempt counted", response.Queue)
+	}
+	if len(h.Queues) != maxMatchmakingQueues || h.Queues[idle] != nil || h.Queues[busy] == nil || h.Queues[busy].Attempts != 2 {
+		t.Fatalf("full table kept %d pools, idle=%v busy=%v; want only the idlest forgotten", len(h.Queues), h.Queues[idle], h.Queues[busy])
+	}
+}
+
 func TestMatchmakingRefreshPreservesTicketAndUpdatesCheckIn(t *testing.T) {
 	h := newTestLobbyHandler()
 	first := serveMatchmakingRequest(h, http.MethodPut, "/0.9.5/matchmaking/default/TicketA/45860", "198.51.100.10:32000", matchmakingRequest{Metadata: matchmakingMetadata{Character: "Carbon"}})
