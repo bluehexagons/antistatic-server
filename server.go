@@ -331,6 +331,20 @@ type lobbyHandler struct {
 	LastStoreCompaction  time.Time
 }
 
+func newLobbyHandler(config Config) *lobbyHandler {
+	return &lobbyHandler{
+		Config:         config,
+		Lobbies:        make(map[string]*Lobby),
+		Tickets:        make(map[string]*MatchmakingTicket),
+		Waiting:        make(map[matchmakingPool]map[string]*MatchmakingTicket),
+		Matches:        make(map[string]*Match),
+		Queues:         make(map[matchmakingPool]*MatchmakingQueue),
+		TagLeases:      make(map[string]*MatchmakingTagLease),
+		tagLeaseCounts: make(map[string]int),
+		Generations:    make(map[[32]byte]*matchmakingGeneration),
+	}
+}
+
 type healthResponse struct {
 	Status                  string                `json:"status"`
 	StartTime               time.Time             `json:"start_time"`
@@ -538,16 +552,6 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.respondError(w, "Invalid path", http.StatusNotFound)
 	}
-}
-
-var handler = &lobbyHandler{
-	Config:    DefaultConfig(),
-	Lobbies:   map[string]*Lobby{},
-	Tickets:   map[string]*MatchmakingTicket{},
-	Waiting:   map[matchmakingPool]map[string]*MatchmakingTicket{},
-	Matches:   map[string]*Match{},
-	Queues:    map[matchmakingPool]*MatchmakingQueue{},
-	TagLeases: map[string]*MatchmakingTagLease{},
 }
 
 const tickInterval = 5 * time.Minute

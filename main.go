@@ -64,10 +64,6 @@ func validateServerPorts(httpPort, tlsPort, stunPort int) error {
 	return nil
 }
 
-func healthHandler(w http.ResponseWriter, r *http.Request) {
-	serveHealth(handler, w, r)
-}
-
 func serveHealth(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -137,10 +133,6 @@ var healthHTMLTemplate = template.Must(template.New("health").Parse(`<!doctype h
 </body>
 </html>`))
 
-func healthHTMLHandler(w http.ResponseWriter, r *http.Request) {
-	serveHealthHTML(handler, w, r)
-}
-
 func serveHealthHTML(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -205,7 +197,8 @@ func main() {
 		slog.Error("Invalid application configuration", "error", err)
 		os.Exit(2)
 	}
-	applicationHandler, err := newApplicationHandler(config, handler)
+	lobby := newLobbyHandler(gameConfig)
+	applicationHandler, err := newApplicationHandler(config, lobby)
 	if err != nil {
 		slog.Error("Failed to construct application handler", "error", err)
 		os.Exit(2)
@@ -242,12 +235,12 @@ func main() {
 	}
 
 	rl := newRateLimiter(60, 120, time.Minute)
-	rl.metrics = &handler.Metrics
+	rl.metrics = &lobby.Metrics
 	defer rl.Stop()
 
-	handler.Maintain()
+	lobby.Maintain()
 	err = serve(ctx, newHTTPHandler(mux, rl), mgr)
-	handler.Stop()
+	lobby.Stop()
 	applicationHandler.Close()
 	if config.Store != nil {
 		config.Store.Close()

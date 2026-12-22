@@ -169,7 +169,6 @@ func (h *lobbyHandler) admitsAccountTicket(key, registrationToken string) (bool,
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	now := time.Now()
-	h.ensureMatchmakingIndexesLocked()
 	if h.expireTicketLocked(h.Tickets[key], now) != nil {
 		return false, http.StatusOK
 	}

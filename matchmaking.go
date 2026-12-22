@@ -286,23 +286,6 @@ func canonicalMatchCodeQueue(selfTag, peerTag string) string {
 	return matchCodeQueuePrefix + a + "-" + b
 }
 
-func parseMatchCodeQueue(queue string) (matchmakingTagPair, bool) {
-	lower := strings.ToLower(queue)
-	if !strings.HasPrefix(lower, matchCodeQueuePrefix) {
-		return matchmakingTagPair{}, false
-	}
-	parts := strings.Split(lower[len(matchCodeQueuePrefix):], "-")
-	if len(parts) != 2 {
-		return matchmakingTagPair{}, false
-	}
-	first := normalizeMatchmakingTag(parts[0])
-	second := normalizeMatchmakingTag(parts[1])
-	if !validateMatchmakingTag(first) || !validateMatchmakingTag(second) {
-		return matchmakingTagPair{}, false
-	}
-	return matchmakingTagPair{Self: first, Peer: second}, true
-}
-
 func normalizeMatchmakingTags(tags *matchmakingTagPair, queue string) (*matchmakingTagPair, string, bool) {
 	if tags == nil {
 		// Without a claim, the code queue would be an ordinary one that pairs
@@ -414,7 +397,6 @@ func shouldSweepMatchmakingAt(last, now time.Time) bool {
 }
 
 func (h *lobbyHandler) cleanupMatchmakingLocked(now time.Time) {
-	h.ensureMatchmakingIndexesLocked()
 	h.lastMatchmakingSweep = now
 	for matchID, match := range h.Matches {
 		h.expireMatchLocked(matchID, match, now)
@@ -534,7 +516,6 @@ func (h *lobbyHandler) deleteTagLeaseLocked(key string, lease *MatchmakingTagLea
 }
 
 func (h *lobbyHandler) cleanupMatchmakingTagLeasesLocked(now time.Time) {
-	h.ensureMatchmakingIndexesLocked()
 	h.lastTagLeaseSweep = now
 	leaseTimeout := h.Config.Timeouts.MatchmakingTagLease.Duration()
 	for key, lease := range h.TagLeases {
@@ -552,7 +533,6 @@ func (h *lobbyHandler) matchmakingTagLeaseCountForIPLocked(ownerIP string) int {
 }
 
 func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket, now time.Time) *matchmakingQueueResponse {
-	h.ensureMatchmakingIndexesLocked()
 	queueKey := ticket.pool()
 	response := &matchmakingQueueResponse{}
 
@@ -640,7 +620,6 @@ func (h *lobbyHandler) reserveMatchmakingTagLocked(version, tag, token, ticketKe
 	if tag == "" {
 		return "", http.StatusOK
 	}
-	h.ensureMatchmakingIndexesLocked()
 	leaseKey := matchmakingTagLeaseKey(version, tag)
 	leaseTimeout := h.Config.Timeouts.MatchmakingTagLease.Duration()
 	if existing := h.TagLeases[leaseKey]; existing != nil && now.After(existing.CheckedIn.Add(leaseTimeout)) {
@@ -738,7 +717,6 @@ func (h *lobbyHandler) refreshMatchmakingTagLeaseLocked(ticket *MatchmakingTicke
 }
 
 func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, pool matchmakingPool, ip string, port int, metadata matchmakingMetadata, token string, tags *matchmakingTagPair, localIPs []string, localEndpoints []Endpoint, registrationToken string, binding accountBinding, now time.Time) (*matchmakingResponse, int) {
-	h.ensureMatchmakingIndexesLocked()
 	version, queue := pool.CompatibilityID, pool.Queue
 	key := matchmakingTicketKey(version, queue, ticketID)
 	generationKey := matchmakingGenerationKey(key, tags, registrationToken)
@@ -984,7 +962,6 @@ func (h *lobbyHandler) recordMatchmakingQueueWaitLocked(match *Match, first, sec
 }
 
 func (h *lobbyHandler) queueStatsLocked(queueKey matchmakingPool) *MatchmakingQueue {
-	h.ensureMatchmakingIndexesLocked()
 	if h.Queues[queueKey] == nil {
 		if len(h.Queues) >= maxMatchmakingQueues {
 			return nil
@@ -1055,7 +1032,6 @@ func (h *lobbyHandler) matchmakingState(version, queue, ticketID, token string) 
 }
 
 func (h *lobbyHandler) matchmakingStateLocked(version, queue, ticketID string, token string, now time.Time) (*matchmakingResponse, int) {
-	h.ensureMatchmakingIndexesLocked()
 	key := matchmakingTicketKey(version, queue, ticketID)
 	ticket, ok := h.Tickets[key]
 	if !ok {
@@ -1187,7 +1163,6 @@ func (h *lobbyHandler) makeRoomForMatchmakingTicketLocked(now time.Time) {
 }
 
 func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, token string, tags *matchmakingTagPair, registrationToken string, now time.Time) (*matchmakingResponse, int) {
-	h.ensureMatchmakingIndexesLocked()
 	key := matchmakingTicketKey(version, queue, ticketID)
 	// A late DELETE must see the same ticket and metrics whether or not
 	// the periodic sweep already ran.
@@ -1237,29 +1212,6 @@ func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, 
 	}
 	h.deleteTicketLocked(version, queue, ticketID, now)
 	return resp, http.StatusOK
-}
-
-func (h *lobbyHandler) ensureMatchmakingIndexesLocked() {
-	if h.Waiting == nil {
-		h.Waiting = make(map[matchmakingPool]map[string]*MatchmakingTicket)
-	}
-	if h.Queues == nil {
-		h.Queues = make(map[matchmakingPool]*MatchmakingQueue)
-	}
-	if h.TagLeases == nil {
-		h.TagLeases = make(map[string]*MatchmakingTagLease)
-	}
-	if h.tagLeaseCounts == nil {
-		h.tagLeaseCounts = make(map[string]int)
-		for _, lease := range h.TagLeases {
-			if lease != nil && lease.OwnerIP != "" {
-				h.tagLeaseCounts[rateLimitKey(lease.OwnerIP)]++
-			}
-		}
-	}
-	if h.Generations == nil {
-		h.Generations = make(map[[sha256.Size]byte]*matchmakingGeneration)
-	}
 }
 
 func (h *lobbyHandler) addWaitingTicketLocked(ticket *MatchmakingTicket) {
@@ -1400,7 +1352,6 @@ func (h *lobbyHandler) recordGameReport(key, token, event string) (reportID stri
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	now := time.Now()
-	h.ensureMatchmakingIndexesLocked()
 	t := h.expireTicketLocked(h.Tickets[key], now)
 	if t == nil {
 		return "", false, http.StatusNotFound

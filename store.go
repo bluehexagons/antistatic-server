@@ -207,10 +207,6 @@ type reportStore struct {
 	now            func() time.Time
 }
 
-func newReportStore(root string) (*reportStore, error) {
-	return newReportStoreForFeatures(root, DefaultConfig().Features)
-}
-
 func newReportStoreForFeatures(root string, features FeatureConfig) (*reportStore, error) {
 	if root == "" {
 		return nil, errors.New("report store directory is empty")

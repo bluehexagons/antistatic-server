@@ -71,6 +71,10 @@ func TestReportStoreCreatesOnlyEnabledCollections(t *testing.T) {
 	}
 }
 
+func newReportStore(root string) (*reportStore, error) {
+	return newReportStoreForFeatures(root, DefaultConfig().Features)
+}
+
 func TestReportStorePersistsDeduplicatesAndSecuresFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "reports")
 	store, err := newReportStore(dir)

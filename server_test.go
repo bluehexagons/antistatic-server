@@ -15,15 +15,7 @@ import (
 func newTestLobbyHandler() *lobbyHandler {
 	config := DefaultConfig()
 	config.Service.CompatibilityID = "0.9.5"
-	return &lobbyHandler{
-		Config:    config,
-		Lobbies:   map[string]*Lobby{},
-		Tickets:   map[string]*MatchmakingTicket{},
-		Waiting:   map[matchmakingPool]map[string]*MatchmakingTicket{},
-		Matches:   map[string]*Match{},
-		Queues:    map[matchmakingPool]*MatchmakingQueue{},
-		TagLeases: map[string]*MatchmakingTagLease{},
-	}
+	return newLobbyHandler(config)
 }
 
 func serveLobbyRequest(h *lobbyHandler, method, target, remoteAddr string) *httptest.ResponseRecorder {
@@ -646,7 +638,7 @@ func TestLobbyDeleteUsesTokenAcrossAddressFamilies(t *testing.T) {
 }
 
 func TestHealthEndpointIncludesMetrics(t *testing.T) {
-	handler = newTestLobbyHandler()
+	handler := newTestLobbyHandler()
 	handler.Mu.Lock()
 	handler.Lobbies["ABC123"] = &Lobby{Key: "ABC123"}
 	handler.Matches["match-1"] = &Match{}
@@ -658,7 +650,7 @@ func TestHealthEndpointIncludesMetrics(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	healthHandler(rec, req)
+	serveHealth(handler, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -677,14 +669,12 @@ func TestHealthEndpointIncludesMetrics(t *testing.T) {
 }
 
 func TestHealthHTMLEndpoint(t *testing.T) {
-	previous := handler
-	defer func() { handler = previous }()
-	handler = newTestLobbyHandler()
+	handler := newTestLobbyHandler()
 	handler.Metrics.recordHTTPError("Invalid path", http.StatusNotFound)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/health.html", nil)
-	healthHTMLHandler(rec, req)
+	serveHealthHTML(handler, rec, req)
 
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("HTML health response = status %d, content type %q", rec.Code, rec.Header().Get("Content-Type"))

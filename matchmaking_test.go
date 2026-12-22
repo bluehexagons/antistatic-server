@@ -113,6 +113,25 @@ func serveMatchmakingRequestWithTokenAndTags(h *lobbyHandler, method, target, re
 	return rec
 }
 
+// parseMatchCodeQueue recovers the claim behind a canonical code queue so tests
+// can address one by name.
+func parseMatchCodeQueue(queue string) (matchmakingTagPair, bool) {
+	lower := strings.ToLower(queue)
+	if !strings.HasPrefix(lower, matchCodeQueuePrefix) {
+		return matchmakingTagPair{}, false
+	}
+	parts := strings.Split(lower[len(matchCodeQueuePrefix):], "-")
+	if len(parts) != 2 {
+		return matchmakingTagPair{}, false
+	}
+	first := normalizeMatchmakingTag(parts[0])
+	second := normalizeMatchmakingTag(parts[1])
+	if !validateMatchmakingTag(first) || !validateMatchmakingTag(second) {
+		return matchmakingTagPair{}, false
+	}
+	return matchmakingTagPair{Self: first, Peer: second}, true
+}
+
 func decodeReportID(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var response reportResponse
