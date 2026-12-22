@@ -388,8 +388,8 @@ func TestSecurityHeaders(t *testing.T) {
 	if got := rec.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "POST") {
 		t.Errorf("Access-Control-Allow-Methods = %q, want POST", got)
 	}
-	if got := rec.Header().Get("Access-Control-Expose-Headers"); got != "X-Request-ID" {
-		t.Errorf("Access-Control-Expose-Headers = %q, want X-Request-ID", got)
+	if got := rec.Header().Get("Access-Control-Expose-Headers"); got != "Retry-After, X-Request-ID" {
+		t.Errorf("Access-Control-Expose-Headers = %q, want Retry-After and X-Request-ID", got)
 	}
 }
 

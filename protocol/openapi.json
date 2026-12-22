@@ -15,7 +15,7 @@
         "requestBody": { "$ref": "#/components/requestBodies/LobbyCheckIn" },
         "responses": {
           "200": { "$ref": "#/components/responses/Lobby" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "403": { "$ref": "#/components/responses/PlainError" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
@@ -30,7 +30,7 @@
         "requestBody": { "$ref": "#/components/requestBodies/LobbyLeave" },
         "responses": {
           "204": { "description": "Lobby membership removed" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "403": { "$ref": "#/components/responses/PlainError" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
@@ -43,13 +43,13 @@
       "parameters": [{ "$ref": "#/components/parameters/MatchmakingTicket" }],
       "put": {
         "operationId": "putMatchmakingTicket",
-        "description": "Register or refresh a guest, private, or account-backed ticket. Account-backed tickets use the queue advertised in health and require a valid queue_grant and a 43-character base64url registration_token when created. A matching ticket stays waiting until the account service confirms its assignment.",
+        "description": "Register or refresh a guest, private, or account-backed ticket. Account-backed tickets use the queue advertised in health and require a valid queue_grant and a 43-character base64url registration_token when created. A matching ticket stays waiting until the account service confirms its assignment. The code queue requires match_code on every request.",
         "security": [{}, { "bearerAuth": [] }],
         "parameters": [{ "$ref": "#/components/parameters/LongPollWait" }],
         "requestBody": { "$ref": "#/components/requestBodies/Matchmaking" },
         "responses": {
           "200": { "$ref": "#/components/responses/Matchmaking" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "403": { "$ref": "#/components/responses/PlainError" },
           "404": { "$ref": "#/components/responses/PlainError" },
           "409": { "$ref": "#/components/responses/PlainError" },
@@ -57,7 +57,7 @@
           "415": { "$ref": "#/components/responses/PlainError" },
           "426": { "$ref": "#/components/responses/IncompatibleClient" },
           "429": { "$ref": "#/components/responses/PlainError" },
-          "503": { "$ref": "#/components/responses/PlainError" }
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       },
       "delete": {
@@ -67,7 +67,7 @@
         "responses": {
           "200": { "$ref": "#/components/responses/Matchmaking" },
           "204": { "description": "Ticket was already absent" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "403": { "$ref": "#/components/responses/PlainError" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
@@ -85,9 +85,10 @@
         "requestBody": { "$ref": "#/components/requestBodies/MatchmakingOutcome" },
         "responses": {
           "200": { "$ref": "#/components/responses/Report" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "403": { "$ref": "#/components/responses/PlainError" },
           "404": { "$ref": "#/components/responses/PlainError" },
+          "409": { "$ref": "#/components/responses/PlainError" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
           "426": { "$ref": "#/components/responses/IncompatibleClient" },
@@ -101,7 +102,7 @@
         "requestBody": { "$ref": "#/components/requestBodies/CrashReport" },
         "responses": {
           "201": { "$ref": "#/components/responses/Report" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
           "429": { "$ref": "#/components/responses/PlainError" },
@@ -116,7 +117,7 @@
         "requestBody": { "$ref": "#/components/requestBodies/Feedback" },
         "responses": {
           "201": { "$ref": "#/components/responses/Report" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
           "429": { "$ref": "#/components/responses/PlainError" },
@@ -131,7 +132,7 @@
         "requestBody": { "$ref": "#/components/requestBodies/GameplayMetric" },
         "responses": {
           "204": { "description": "Metric accepted" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
           "429": { "$ref": "#/components/responses/PlainError" },
@@ -146,7 +147,7 @@
         "requestBody": { "$ref": "#/components/requestBodies/PerformanceMetric" },
         "responses": {
           "204": { "description": "Metric accepted" },
-          "400": { "$ref": "#/components/responses/PlainError" },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
           "413": { "$ref": "#/components/responses/PlainError" },
           "415": { "$ref": "#/components/responses/PlainError" },
           "429": { "$ref": "#/components/responses/PlainError" },
@@ -215,6 +216,8 @@
       "Events": { "description": "Configured recurring events", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EventsResponse" } } } },
       "Health": { "description": "Service health and aggregate activity", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthResponse" } } } },
       "PlainError": { "description": "Request rejected", "content": { "text/plain": { "schema": { "type": "string" } } } },
+      "InvalidRequest": { "description": "Request rejected. An invalid client_version is reported as JSON with the error invalid_client_version, and any other problem as text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/APIErrorResponse" } }, "text/plain": { "schema": { "type": "string" } } } },
+      "Unavailable": { "description": "The server is at capacity or the account service is unavailable. Retry-After, when present, is how many seconds to wait before retrying.", "headers": { "Retry-After": { "schema": { "type": "integer", "minimum": 1 } } }, "content": { "text/plain": { "schema": { "type": "string" } } } },
       "ReportUpgradeRequired": { "description": "HTTPS is required or the client compatibility identifier is not admitted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/APIErrorResponse" } }, "text/plain": { "schema": { "type": "string" } } } },
       "IncompatibleClient": { "description": "Client compatibility identifier is not admitted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/APIErrorResponse" } } } }
     },

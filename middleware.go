@@ -100,7 +100,7 @@ func securityHeaders(next http.Handler) http.Handler {
 				"Access-Control-Allow-Headers",
 				"Authorization, Content-Type, X-Request-ID",
 			)
-			w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID")
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 			w.Header().Set("Access-Control-Max-Age", "3600")
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
