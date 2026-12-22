@@ -1348,11 +1348,7 @@ func (h *lobbyHandler) serveGameReport(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	var report gameReportRequest
-	if status := decodeStrictJSON(w, r, &report); status != 0 {
-		writeIngestError(w, status)
-		return
-	}
-	if !validateClientIdentity(w, h.Config, report.clientIdentity) {
+	if !h.decodeRequest(w, r, &report) || !h.admitClient(w, report.clientIdentity) {
 		return
 	}
 	_, queue, ok := normalizeMatchmakingTags(report.MatchCode, report.Queue)
@@ -1436,8 +1432,7 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 	if r.Method == http.MethodDelete {
 		destination = &cancel
 	}
-	if status := decodeStrictJSON(w, r, destination); status != 0 {
-		writeIngestError(w, status)
+	if !h.decodeRequest(w, r, destination) {
 		return
 	}
 	if r.Method == http.MethodDelete {
@@ -1450,7 +1445,7 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		h.respondError(w, "Invalid registration token", http.StatusBadRequest)
 		return
 	}
-	if !validateClientIdentity(w, h.Config, request.clientIdentity) {
+	if !h.admitClient(w, request.clientIdentity) {
 		return
 	}
 	tags, queue, ok := normalizeMatchmakingTags(request.MatchCode, request.Queue)

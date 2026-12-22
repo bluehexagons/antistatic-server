@@ -190,7 +190,7 @@ func (api reportAPI) crash(w http.ResponseWriter, r *http.Request) {
 		writeIngestError(w, status)
 		return
 	}
-	if !validateClientIdentity(w, api.config, request.clientIdentity) {
+	if status, _ := validateClientIdentity(w, api.config, request.clientIdentity); status != 0 {
 		return
 	}
 	if !request.valid() {
@@ -218,7 +218,7 @@ func (api reportAPI) feedback(w http.ResponseWriter, r *http.Request) {
 		writeIngestError(w, status)
 		return
 	}
-	if !validateClientIdentity(w, api.config, request.clientIdentity) {
+	if status, _ := validateClientIdentity(w, api.config, request.clientIdentity); status != 0 {
 		return
 	}
 	if !request.valid() {
@@ -245,7 +245,7 @@ func (api reportAPI) performance(w http.ResponseWriter, r *http.Request) {
 		writeIngestError(w, status)
 		return
 	}
-	if !validateClientIdentity(w, api.config, request.clientIdentity) {
+	if status, _ := validateClientIdentity(w, api.config, request.clientIdentity); status != 0 {
 		return
 	}
 	if !request.valid() {

@@ -44,7 +44,7 @@ func (api reportAPI) gameplay(w http.ResponseWriter, r *http.Request) {
 		writeIngestError(w, status)
 		return
 	}
-	if !validateClientIdentity(w, api.config, request.clientIdentity) {
+	if status, _ := validateClientIdentity(w, api.config, request.clientIdentity); status != 0 {
 		return
 	}
 	if !request.valid() {

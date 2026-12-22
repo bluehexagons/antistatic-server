@@ -394,6 +394,31 @@ func (h *lobbyHandler) respondError(w http.ResponseWriter, msg string, status in
 	http.Error(w, msg, status)
 }
 
+// decodeRequest decodes a coordination request body, or answers and records why
+// it cannot.
+func (h *lobbyHandler) decodeRequest(w http.ResponseWriter, r *http.Request, destination any) bool {
+	status := decodeStrictJSON(w, r, destination)
+	switch status {
+	case 0:
+		return true
+	case http.StatusUnsupportedMediaType:
+		h.respondError(w, "Content-Type must be application/json", status)
+	case http.StatusRequestEntityTooLarge:
+		h.respondError(w, "Request body too large", status)
+	default:
+		h.respondError(w, "Invalid request body", status)
+	}
+	return false
+}
+
+func (h *lobbyHandler) admitClient(w http.ResponseWriter, identity clientIdentity) bool {
+	status, code := validateClientIdentity(w, h.Config, identity)
+	if status != 0 {
+		h.Metrics.recordHTTPError(code, status)
+	}
+	return status == 0
+}
+
 func (h *lobbyHandler) recurringEvents(now time.Time) []recurringQueueEvent {
 	if !h.Config.Features.Events {
 		return []recurringQueueEvent{}
@@ -551,15 +576,14 @@ func (h *lobbyHandler) serveLobby(w http.ResponseWriter, r *http.Request, ip, ke
 	if r.Method == http.MethodDelete {
 		destination = &leave
 	}
-	if status := decodeStrictJSON(w, r, destination); status != 0 {
-		writeIngestError(w, status)
+	if !h.decodeRequest(w, r, destination) {
 		return
 	}
 	if r.Method == http.MethodDelete {
 		request.clientIdentity = leave.clientIdentity
 		request.Port = leave.Port
 	}
-	if !validateClientIdentity(w, h.Config, request.clientIdentity) {
+	if !h.admitClient(w, request.clientIdentity) {
 		return
 	}
 	if !validatePeerPort(request.Port) {

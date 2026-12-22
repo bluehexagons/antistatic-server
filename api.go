@@ -26,14 +26,18 @@ func writeAPIError(w http.ResponseWriter, status int, code string, expectedCompa
 	})
 }
 
-func validateClientIdentity(w http.ResponseWriter, config Config, identity clientIdentity) bool {
+// validateClientIdentity answers a client this service cannot admit. It returns
+// the status and code it sent, or a zero status for an admitted client.
+func validateClientIdentity(w http.ResponseWriter, config Config, identity clientIdentity) (int, string) {
 	if !validateVersion(identity.ClientVersion) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_client_version", "")
-		return false
+		const status, code = http.StatusBadRequest, "invalid_client_version"
+		writeAPIError(w, status, code, "")
+		return status, code
 	}
 	if identity.CompatibilityID != config.Service.CompatibilityID {
-		writeAPIError(w, http.StatusUpgradeRequired, "incompatible_client", config.Service.CompatibilityID)
-		return false
+		const status, code = http.StatusUpgradeRequired, "incompatible_client"
+		writeAPIError(w, status, code, config.Service.CompatibilityID)
+		return status, code
 	}
-	return true
+	return 0, ""
 }

@@ -737,6 +737,43 @@ func TestLobbyRejectsMalformedCheckInBody(t *testing.T) {
 	}
 }
 
+func TestCoordinationRequestFailuresAreDescribedAndCounted(t *testing.T) {
+	const identity = `"client_version":"0.9.5","compatibility_id":"0.9.5"`
+	for _, path := range []string{"/lobbies/ABC123", "/matchmaking/TicketA", "/matchmaking/TicketA/outcome"} {
+		for _, test := range []struct {
+			name, contentType, body string
+			status                  int
+			message, code           string
+		}{
+			{"malformed JSON", "application/json", `{"port":`, http.StatusBadRequest, "Invalid request body\n", "invalid_request_body"},
+			{"unknown field", "application/json", `{` + identity + `,"address":"198.51.100.1"}`, http.StatusBadRequest, "Invalid request body\n", "invalid_request_body"},
+			{"missing content type", "", `{` + identity + `}`, http.StatusUnsupportedMediaType, "Content-Type must be application/json\n", "content_type_must_be_application_json"},
+			{"oversized body", "application/json", `{"client_version":"` + strings.Repeat("x", maxRequestBytes) + `"}`, http.StatusRequestEntityTooLarge, "Request body too large\n", "request_body_too_large"},
+			{"invalid version", "application/json", `{"client_version":"","compatibility_id":"0.9.5"}`, http.StatusBadRequest, `{"error":"invalid_client_version"}` + "\n", "invalid_client_version"},
+			{"another game", "application/json", `{"client_version":"0.9.5","compatibility_id":"other"}`, http.StatusUpgradeRequired, `{"error":"incompatible_client","expected_compatibility_id":"0.9.5"}` + "\n", "incompatible_client"},
+		} {
+			h := newTestLobbyHandler()
+			method := http.MethodPut
+			if strings.HasSuffix(path, "/outcome") {
+				method = http.MethodPost
+			}
+			request := httptest.NewRequest(method, apiPrefix+path, strings.NewReader(test.body))
+			request.Header.Set("Content-Type", test.contentType)
+			request.RemoteAddr = "198.51.100.10:32000"
+			recorder := httptest.NewRecorder()
+			maxBytes(maxRequestBytes)(h).ServeHTTP(recorder, request)
+			if recorder.Code != test.status || recorder.Body.String() != test.message {
+				t.Errorf("%s %s = %d %q, want %d %q", path, test.name, recorder.Code, recorder.Body.String(), test.status, test.message)
+			}
+			health := h.healthResponse()
+			if health.HTTPErrorCount != 1 || len(health.RecentHTTPErrors) != 1 ||
+				health.RecentHTTPErrors[0].Code != test.code || health.RecentHTTPErrors[0].Status != test.status {
+				t.Errorf("%s %s recorded %d errors %#v, want one %s", path, test.name, health.HTTPErrorCount, health.RecentHTTPErrors, test.code)
+			}
+		}
+	}
+}
+
 func TestLobbyRejectsZeroPeerPortAndOversizedToken(t *testing.T) {
 	h := newTestLobbyHandler()
 	rec := serveLobbyRequest(h, http.MethodPut, "/0.9.5/lobby/ABC123/0", "198.51.100.10:32000")
