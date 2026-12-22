@@ -181,10 +181,11 @@ variables unset, `/security.txt` and `/.well-known/security.txt` return 404.
 When enabled, the canonical file contains `Contact` and `Expires` fields, and
 the legacy root path redirects to `/.well-known/security.txt`. Both require
 HTTPS, including the existing trusted-proxy TLS checks. Invalid contacts,
-missing paired values, and past expiry dates fail startup. Choose an expiry
-less than a year ahead and renew the configuration and restart before it
-expires. Once expired, both paths return 404. Responses are not cached, so a
-cached document or redirect cannot outlive its configured expiry.
+malformed dates, and missing paired values fail startup. Choose an expiry less
+than a year ahead and renew the configuration and restart before it expires.
+Once expired, both paths return 404, and each start logs a warning. Responses
+are not cached, so a cached document or redirect cannot outlive its configured
+expiry.
 
 ### Examples
 

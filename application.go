@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -43,6 +44,9 @@ func applicationConfigFromEnv(game Config) (applicationConfig, error) {
 	if err != nil {
 		return applicationConfig{}, err
 	}
+	if security.expired(time.Now()) {
+		slog.Warn("ANTISTATIC_SECURITY_EXPIRES has passed; security.txt is not served until it is renewed", "expires", security.Expires)
+	}
 	config.Security = security
 	config.Accounts, err = newAccountAPI(os.Getenv("ANTISTATIC_ACCOUNT_API_ORIGIN"), os.Getenv("ANTISTATIC_RELAY_TOKEN"))
 	if err != nil {
@@ -71,7 +75,7 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 	if err := validateConfig(config.Game); err != nil {
 		return nil, err
 	}
-	if err := config.Security.validate(time.Now()); err != nil {
+	if err := config.Security.validate(); err != nil {
 		return nil, err
 	}
 	lobby.Config = config.Game

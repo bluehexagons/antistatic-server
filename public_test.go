@@ -114,7 +114,6 @@ func TestSecurityTextConfiguration(t *testing.T) {
 		{"mailto:security@example.com", ""},
 		{"", future},
 		{"mailto:security@example.com", "tomorrow"},
-		{"mailto:security@example.com", time.Now().Add(-time.Hour).Format(time.RFC3339)},
 		{"http://example.com/security", future},
 		{"mailto:invalid", future},
 		{"https://", future},
@@ -202,6 +201,40 @@ func TestSecurityTextUnavailableWhenDisabledOrExpired(t *testing.T) {
 		expired.serveHTTP(recorder, request)
 		if recorder.Code != http.StatusNotFound || recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("Location") != "" || strings.Contains(recorder.Body.String(), expired.Contact) {
 			t.Fatalf("expired %s = %d, %v, %q", path, recorder.Code, recorder.Header(), recorder.Body.String())
+		}
+	}
+}
+
+// The date passes while the server runs, so the next restart, which may be an
+// unattended reboot, has to come back up.
+func TestExpiredSecurityTextDoesNotPreventStartup(t *testing.T) {
+	t.Setenv("ANTISTATIC_SECURITY_CONTACT", "https://example.com/security")
+	t.Setenv("ANTISTATIC_SECURITY_EXPIRES", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))
+	t.Setenv("ANTISTATIC_ADMIN_USERNAME", "")
+	t.Setenv("ANTISTATIC_ADMIN_PASSWORD", "")
+	t.Setenv("ANTISTATIC_DATA_DIR", "")
+	logs := captureLog(t)
+	config, err := applicationConfigFromEnv(DefaultConfig())
+	if err != nil {
+		t.Fatalf("expired security.txt was refused: %v", err)
+	}
+	if record := logs.await(t, "ANTISTATIC_SECURITY_EXPIRES has passed"); record.Level != "WARN" {
+		t.Fatalf("expired security.txt logged %+v, want a warning", record)
+	}
+	app, err := newApplicationHandler(config, newTestLobbyHandler())
+	if err != nil {
+		t.Fatalf("expired security.txt was refused: %v", err)
+	}
+	t.Cleanup(app.Close)
+	for path, want := range map[string]int{
+		"/.well-known/security.txt": http.StatusNotFound,
+		"/security.txt":             http.StatusNotFound,
+		"/health":                   http.StatusOK,
+	} {
+		recorder := httptest.NewRecorder()
+		app.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "https://example.com"+path, nil))
+		if recorder.Code != want {
+			t.Errorf("%s = %d, want %d", path, recorder.Code, want)
 		}
 	}
 }

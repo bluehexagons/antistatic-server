@@ -54,18 +54,15 @@ func parseSecurityTextConfig(contact, expires string) (securityTextConfig, error
 		}
 		config.Expires = parsed.UTC()
 	}
-	return config, config.validate(time.Now())
+	return config, config.validate()
 }
 
-func (config securityTextConfig) validate(now time.Time) error {
+func (config securityTextConfig) validate() error {
 	if config.Contact == "" && config.Expires.IsZero() {
 		return nil
 	}
 	if config.Contact == "" || config.Expires.IsZero() {
 		return errors.New("ANTISTATIC_SECURITY_CONTACT and ANTISTATIC_SECURITY_EXPIRES must both be configured")
-	}
-	if !config.Expires.After(now) {
-		return errors.New("ANTISTATIC_SECURITY_EXPIRES must be in the future")
 	}
 	if len(config.Contact) > 2048 || strings.IndexFunc(config.Contact, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
@@ -93,13 +90,20 @@ func (config securityTextConfig) validate(now time.Time) error {
 	return errors.New("ANTISTATIC_SECURITY_CONTACT must be an HTTPS contact URL or mailto address")
 }
 
+// expired reports whether the operator let a configured date pass. That only
+// withdraws the document: it happens to a running server, and a restart months
+// later must not take matchmaking down over it.
+func (config securityTextConfig) expired(now time.Time) bool {
+	return config.Contact != "" && !config.Expires.After(now)
+}
+
 func (config securityTextConfig) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Never cache a redirect or a document beyond its operator-selected expiry.
 	w.Header().Set("Cache-Control", "no-store")
 	if !publicReadMethod(w, r) {
 		return
 	}
-	if config.Contact == "" || !config.Expires.After(time.Now()) {
+	if config.Contact == "" || config.expired(time.Now()) {
 		http.NotFound(w, r)
 		return
 	}
