@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -80,4 +81,70 @@ func TestListenerStartupFailures(t *testing.T) {
 	check("load TLS key pair")
 	useTLS, noHTTP = false, true
 	check("no listeners enabled")
+}
+
+// The deployment starts a replacement only after this process exits, so a
+// parked long poll must not hold up shutdown.
+func TestServeShutdownReleasesParkedPolls(t *testing.T) {
+	oldHost, oldPort := host, port
+	t.Cleanup(func() { host, port = oldHost, oldPort })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port = "127.0.0.1", listener.Addr().(*net.TCPAddr).Port
+	origin := "http://" + listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	limiter := newRateLimiter(1000, 1000, time.Minute)
+	defer limiter.Stop()
+	lobby := newLobbyHandler(DefaultConfig())
+	lobby.stopping = ctx.Done()
+	stopped := make(chan error, 1)
+	go func() { stopped <- serve(ctx, newHTTPHandler(lobby, limiter), nil) }()
+
+	type result struct {
+		status string
+		err    error
+	}
+	polled := make(chan result, 1)
+	go func() {
+		const body = `{"client_version":"1.0.0","compatibility_id":"antistatic-v1","queue":"default","port":45860,"metadata":{"character":"Carbon"}}`
+		for {
+			request, _ := http.NewRequest(http.MethodPut, origin+apiPrefix+"/matchmaking/TicketA?wait=10", strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			response, err := http.DefaultClient.Do(request)
+			if dial, ok := errors.AsType[*net.OpError](err); ok && dial.Op == "dial" && ctx.Err() == nil {
+				time.Sleep(time.Millisecond) // The listener is not up yet.
+				continue
+			}
+			if err != nil {
+				polled <- result{err: err}
+				return
+			}
+			defer response.Body.Close()
+			var ticket matchmakingResponse
+			err = json.NewDecoder(response.Body).Decode(&ticket)
+			polled <- result{ticket.Status, err}
+			return
+		}
+	}()
+	waitForTestCondition(t, func() bool { return lobby.healthResponse().TicketCount == 1 })
+
+	cancel()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited for a parked long poll")
+	}
+	if got := <-polled; got.err != nil || got.status != "waiting" {
+		t.Fatalf("parked poll ended with %q, %v; want its waiting ticket", got.status, got.err)
+	}
 }

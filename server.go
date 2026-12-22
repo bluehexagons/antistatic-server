@@ -330,6 +330,7 @@ type lobbyHandler struct {
 	MaintainWG           sync.WaitGroup
 	Store                *reportStore
 	Accounts             *accountAPI
+	stopping             <-chan struct{} // Closed when the process is asked to exit.
 	nextStoreCompaction  time.Time
 }
 

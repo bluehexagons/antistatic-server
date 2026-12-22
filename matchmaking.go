@@ -1271,7 +1271,8 @@ func parseLongPollWait(r *http.Request) time.Duration {
 }
 
 // waitForMatchmakingResult waits for a ticket state notification, the
-// deadline, or client disconnect. It rechecks state while holding the lock
+// deadline, client disconnect, or server shutdown, which would otherwise wait
+// for every parked poll before a replacement could start. It rechecks state while holding the lock
 // before and after the wait so a match cannot be lost to a notification race.
 // The final authenticated state is returned after a wakeup so cancellation,
 // expiration, and endpoint refreshes are not hidden by the initial snapshot.
@@ -1285,6 +1286,7 @@ func (h *lobbyHandler) waitForMatchmakingResult(ctx context.Context, version, qu
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+	case <-h.stopping:
 	case <-timer.C:
 	case <-stateChanged:
 	}
