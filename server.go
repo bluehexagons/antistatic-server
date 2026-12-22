@@ -357,6 +357,7 @@ type healthResponse struct {
 
 func (h *lobbyHandler) healthResponse() healthResponse {
 	h.Mu.RLock()
+	defer h.Mu.RUnlock()
 	httpErrors, gameErrors := h.Metrics.snapshotRecentErrors()
 	httpErrorCount := h.Metrics.httpErrors.Load()
 	gameErrorCount := h.Metrics.gameErrors.Load()
@@ -385,7 +386,6 @@ func (h *lobbyHandler) healthResponse() healthResponse {
 	if h.Accounts != nil {
 		resp.AccountMatchmakingQueue = accountMatchmakingQueue
 	}
-	h.Mu.RUnlock()
 	return resp
 }
 
@@ -434,12 +434,15 @@ func (h *lobbyHandler) cleanLobbiesLocked(now time.Time) {
 	}
 }
 
-func (h *lobbyHandler) maintainAt(now time.Time) {
+func (h *lobbyHandler) sweepExpired(now time.Time) {
 	h.Mu.Lock()
+	defer h.Mu.Unlock()
 	h.cleanLobbiesLocked(now)
 	h.cleanupMatchmakingLocked(now)
-	h.Mu.Unlock()
+}
 
+func (h *lobbyHandler) maintainAt(now time.Time) {
+	h.sweepExpired(now)
 	if h.Store == nil || (!h.LastStoreCompaction.IsZero() && now.Sub(h.LastStoreCompaction) < storeCompactionInterval) {
 		return
 	}
@@ -570,29 +573,52 @@ func (h *lobbyHandler) serveLobby(w http.ResponseWriter, r *http.Request, ip, ke
 		h.respondError(w, "Invalid authorization", http.StatusBadRequest)
 		return
 	}
-	storageKey := lobbyStorageKey(request.CompatibilityID, key)
 
+	var response lobbyResponse
+	var err error
+	if r.Method == http.MethodDelete {
+		err = h.leaveLobby(request.CompatibilityID, key, token)
+	} else {
+		response, err = h.checkInToLobby(key, ip, token, request)
+	}
+	switch err {
+	case nil:
+	case errLobbyMemberTokenMismatch:
+		h.respondError(w, "Invalid lobby member token", http.StatusForbidden)
+		return
+	case errLobbyFull:
+		h.respondError(w, "Lobby full", http.StatusServiceUnavailable)
+		return
+	case errLobbyCapacity:
+		h.respondError(w, "Server busy", http.StatusServiceUnavailable)
+		return
+	default:
+		h.respondError(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckInBody) (lobbyResponse, error) {
 	h.Mu.Lock()
+	defer h.Mu.Unlock()
 	now := time.Now()
+	storageKey := lobbyStorageKey(request.CompatibilityID, key)
 	lobby := h.Lobbies[storageKey]
 	if lobby == nil {
-		if r.Method == http.MethodDelete {
-			h.Mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		if token != "" {
-			h.Mu.Unlock()
-			h.respondError(w, "Invalid lobby member token", http.StatusForbidden)
-			return
+			return lobbyResponse{}, errLobbyMemberTokenMismatch
 		}
 		if len(h.Lobbies) >= maxLobbies && now.Sub(h.lastLobbySweep) >= lobbyCapacitySweepInterval {
 			h.cleanLobbiesLocked(now)
 		}
 		if len(h.Lobbies) >= maxLobbies {
-			h.Mu.Unlock()
-			h.respondError(w, "Server busy", http.StatusServiceUnavailable)
-			return
+			return lobbyResponse{}, errLobbyCapacity
 		}
 		lobby = &Lobby{Key: key}
 		h.Lobbies[storageKey] = lobby
@@ -600,40 +626,31 @@ func (h *lobbyHandler) serveLobby(w http.ResponseWriter, r *http.Request, ip, ke
 	} else {
 		lobby.Clean(now, h.Config.Timeouts.LobbyMember.Duration())
 	}
-
-	if r.Method == http.MethodDelete {
-		if err := lobby.CheckOut(token); err != nil {
-			h.Mu.Unlock()
-			h.respondError(w, "Invalid lobby member token", http.StatusForbidden)
-			return
-		}
-		if len(lobby.Members) == 0 {
-			delete(h.Lobbies, storageKey)
-		}
-		h.Mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
 	memberToken, err := lobby.CheckIn(ip, request.Port, token, request.LocalIPs, request.LocalEndpoints, now)
 	if err != nil {
-		h.Mu.Unlock()
-		switch err {
-		case errLobbyMemberTokenMismatch:
-			h.respondError(w, "Invalid lobby member token", http.StatusForbidden)
-		case errLobbyFull:
-			h.respondError(w, "Lobby full", http.StatusServiceUnavailable)
-		default:
-			h.respondError(w, "Internal error", http.StatusInternalServerError)
-		}
-		return
+		return lobbyResponse{}, err
 	}
-	response := lobbyResponse{
+	return lobbyResponse{
 		Lobby:    lobby.SnapshotFor(ip),
 		Endpoint: Endpoint{IP: ip, Port: request.Port},
 		Token:    memberToken,
+	}, nil
+}
+
+func (h *lobbyHandler) leaveLobby(compatibilityID, key, token string) error {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	storageKey := lobbyStorageKey(compatibilityID, key)
+	lobby := h.Lobbies[storageKey]
+	if lobby == nil {
+		return nil
 	}
-	h.Mu.Unlock()
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(response)
+	lobby.Clean(time.Now(), h.Config.Timeouts.LobbyMember.Duration())
+	if err := lobby.CheckOut(token); err != nil {
+		return err
+	}
+	if len(lobby.Members) == 0 {
+		delete(h.Lobbies, storageKey)
+	}
+	return nil
 }

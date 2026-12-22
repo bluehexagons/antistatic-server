@@ -22,6 +22,7 @@ const maxLobbyMembers = 128
 
 var errLobbyMemberTokenMismatch = errors.New("lobby member token mismatch")
 var errLobbyFull = errors.New("lobby full")
+var errLobbyCapacity = errors.New("too many lobbies")
 
 // SnapshotFor renders the lobby for a request originating from `requesterIP`.
 // Member.LocalIPs are only revealed to peers that share the member's public

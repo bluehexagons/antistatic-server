@@ -1024,6 +1024,33 @@ func (h *lobbyHandler) recordMatchmakingOutcomeLocked(ticket *MatchmakingTicket,
 	}
 }
 
+func (h *lobbyHandler) refreshOrCreateMatchmakingTicket(ticketID string, pool matchmakingPool, ip, token string, tags *matchmakingTagPair, binding accountBinding, request matchmakingRequest) (*matchmakingResponse, int) {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	return h.refreshOrCreateMatchmakingTicketLocked(
+		ticketID, pool, ip, request.Port, request.Metadata, token, tags,
+		request.LocalIPs, request.LocalEndpoints, request.RegistrationToken, binding, time.Now(),
+	)
+}
+
+func (h *lobbyHandler) cancelMatchmaking(version, queue, ticketID, token string, tags *matchmakingTagPair, registrationToken string) (*matchmakingResponse, int) {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	return h.cancelMatchmakingLocked(version, queue, ticketID, token, tags, registrationToken, time.Now())
+}
+
+// matchmakingState returns a ticket's authenticated state. While the ticket is
+// waiting, the channel closes on its next terminal transition.
+func (h *lobbyHandler) matchmakingState(version, queue, ticketID, token string) (*matchmakingResponse, int, <-chan struct{}) {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	resp, status := h.matchmakingStateLocked(version, queue, ticketID, token, time.Now())
+	if resp == nil || resp.Status != "waiting" {
+		return resp, status, nil
+	}
+	return resp, status, h.Tickets[matchmakingTicketKey(version, queue, ticketID)].stateChanged
+}
+
 func (h *lobbyHandler) matchmakingStateLocked(version, queue, ticketID string, token string, now time.Time) (*matchmakingResponse, int) {
 	h.ensureMatchmakingIndexesLocked()
 	key := matchmakingTicketKey(version, queue, ticketID)
@@ -1294,30 +1321,10 @@ func parseLongPollWait(r *http.Request) time.Duration {
 // before and after the wait so a match cannot be lost to a notification race.
 // The final authenticated state is returned after a wakeup so cancellation,
 // expiration, and endpoint refreshes are not hidden by the initial snapshot.
-func (h *lobbyHandler) waitForMatchmakingResult(
-	ctx context.Context,
-	version, queue, ticketID, token string,
-	wait time.Duration,
-	fallbackResp *matchmakingResponse,
-	fallbackStatus int,
-) (*matchmakingResponse, int) {
-	h.Mu.Lock()
-	resp, status := h.matchmakingStateLocked(version, queue, ticketID, token, time.Now())
-	var stateChanged <-chan struct{}
-	if resp != nil && resp.Match == nil {
-		if ticket := h.Tickets[matchmakingTicketKey(version, queue, ticketID)]; ticket != nil {
-			stateChanged = ticket.stateChanged
-		}
-	}
-	h.Mu.Unlock()
-	if resp != nil && resp.Match != nil {
-		return resp, status
-	}
+func (h *lobbyHandler) waitForMatchmakingResult(ctx context.Context, version, queue, ticketID, token string, wait time.Duration) (*matchmakingResponse, int) {
+	resp, status, stateChanged := h.matchmakingState(version, queue, ticketID, token)
 	if resp == nil || resp.Status != "waiting" {
 		return resp, status
-	}
-	if stateChanged == nil {
-		return fallbackResp, fallbackStatus
 	}
 
 	timer := time.NewTimer(wait)
@@ -1328,13 +1335,8 @@ func (h *lobbyHandler) waitForMatchmakingResult(
 	case <-stateChanged:
 	}
 
-	h.Mu.Lock()
-	resp, status = h.matchmakingStateLocked(version, queue, ticketID, token, time.Now())
-	h.Mu.Unlock()
-	if resp != nil {
-		return resp, status
-	}
-	return nil, status
+	resp, status, _ = h.matchmakingState(version, queue, ticketID, token)
+	return resp, status
 }
 
 // serveGameReport accepts only a small, authenticated vocabulary of client
@@ -1369,51 +1371,57 @@ func (h *lobbyHandler) serveGameReport(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	key := matchmakingTicketKey(report.CompatibilityID, queue, ticketID)
-	h.Mu.Lock()
-	now := time.Now()
-	h.ensureMatchmakingIndexesLocked()
-	t := h.expireTicketLocked(h.Tickets[key], now)
-	if t == nil {
-		h.Mu.Unlock()
-		h.respondError(w, "Matchmaking ticket not found", http.StatusNotFound)
+	reportID, recorded, status := h.recordGameReport(key, token, report.Event)
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		h.respondError(w, "Matchmaking ticket not found", status)
+		return
+	case http.StatusForbidden:
+		h.respondError(w, "Invalid matchmaking ticket token", status)
+		return
+	default:
+		h.respondError(w, "Matchmaking ticket is not matched", status)
 		return
 	}
-	if !tokensEqual(token, t.Token) {
-		h.Mu.Unlock()
-		h.respondError(w, "Invalid matchmaking ticket token", http.StatusForbidden)
-		return
-	}
-	if t.MatchedID == "" || (t.Queue == accountMatchmakingQueue && !t.accountMatchPublished) {
-		h.Mu.Unlock()
-		h.respondError(w, "Matchmaking ticket is not matched", http.StatusConflict)
-		return
-	}
-	eventIndex := gameReportEventIndex(report.Event)
-	bit := uint8(1 << eventIndex)
-	if t.reportedEvents&bit != 0 {
-		reportID := t.reportIDs[eventIndex]
-		h.Mu.Unlock()
-		if h.Store != nil {
-			h.Store.enqueueNetplay(reportID, report.ClientVersion, report.Event)
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(reportResponse{ReportID: reportID})
-		return
-	}
-	reportID := "nr-" + generateRequestID()
-	t.reportedEvents |= bit
-	t.reportIDs[eventIndex] = reportID
-	h.recordMatchmakingOutcomeLocked(t, report.Event, now)
-	h.Mu.Unlock()
 
 	if h.Store != nil {
 		h.Store.enqueueNetplay(reportID, report.ClientVersion, report.Event)
 	}
-	if report.Event != "match_connected" {
+	if recorded && report.Event != "match_connected" {
 		h.Metrics.recordGameErrorWithReportID(report.Event, reportID)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(reportResponse{ReportID: reportID})
+}
+
+// recordGameReport counts an event once per ticket. A repeated event returns
+// its original report ID with recorded set to false.
+func (h *lobbyHandler) recordGameReport(key, token, event string) (reportID string, recorded bool, status int) {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	now := time.Now()
+	h.ensureMatchmakingIndexesLocked()
+	t := h.expireTicketLocked(h.Tickets[key], now)
+	if t == nil {
+		return "", false, http.StatusNotFound
+	}
+	if !tokensEqual(token, t.Token) {
+		return "", false, http.StatusForbidden
+	}
+	if t.MatchedID == "" || (t.Queue == accountMatchmakingQueue && !t.accountMatchPublished) {
+		return "", false, http.StatusConflict
+	}
+	eventIndex := gameReportEventIndex(event)
+	bit := uint8(1 << eventIndex)
+	if t.reportedEvents&bit != 0 {
+		return t.reportIDs[eventIndex], false, http.StatusOK
+	}
+	reportID = "nr-" + generateRequestID()
+	t.reportedEvents |= bit
+	t.reportIDs[eventIndex] = reportID
+	h.recordMatchmakingOutcomeLocked(t, event, now)
+	return reportID, true, http.StatusOK
 }
 
 func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, ip, ticket string) {
@@ -1491,35 +1499,29 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	h.Mu.Lock()
-	now := time.Now()
 	var resp *matchmakingResponse
 	status := http.StatusOK
 
 	switch r.Method {
 	case http.MethodPut:
 		pool := matchmakingPool{version, request.ClientVersion, request.PeerVersion, queue}
-		resp, status = h.refreshOrCreateMatchmakingTicketLocked(ticket, pool, ip, request.Port, request.Metadata, token, tags, request.LocalIPs, request.LocalEndpoints, request.RegistrationToken, binding, now)
+		resp, status = h.refreshOrCreateMatchmakingTicket(ticket, pool, ip, token, tags, binding, request)
 	case http.MethodDelete:
-		resp, status = h.cancelMatchmakingLocked(version, queue, ticket, token, tags, request.RegistrationToken, now)
+		resp, status = h.cancelMatchmaking(version, queue, ticket, token, tags, request.RegistrationToken)
 	default:
 		status = http.StatusMethodNotAllowed
 	}
 
-	h.Mu.Unlock()
-
 	if r.Method == http.MethodPut && queue == accountMatchmakingQueue && status == http.StatusOK && resp != nil && resp.Status == "waiting" {
 		h.confirmAccountMatch(r.Context(), version, ticket, resp.Token)
-		h.Mu.Lock()
-		resp, status = h.matchmakingStateLocked(version, queue, ticket, resp.Token, time.Now())
-		h.Mu.Unlock()
+		resp, status, _ = h.matchmakingState(version, queue, ticket, resp.Token)
 	}
 
 	// Spend only the remaining poll budget after grant redemption or match
 	// registration. Use the response token so the initial PUT can wait too.
 	if r.Method == http.MethodPut && status == http.StatusOK && resp != nil && resp.Status == "waiting" {
 		if wait := time.Until(pollDeadline); wait > 0 {
-			resp, status = h.waitForMatchmakingResult(r.Context(), version, queue, ticket, resp.Token, wait, resp, status)
+			resp, status = h.waitForMatchmakingResult(r.Context(), version, queue, ticket, resp.Token, wait)
 		}
 	}
 

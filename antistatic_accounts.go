@@ -135,22 +135,8 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	}
 
 	key := matchmakingTicketKey(req.CompatibilityID, req.Queue, ticketID)
-	generationKey := matchmakingGenerationKey(key, nil, req.RegistrationToken)
-	h.Mu.Lock()
-	now := time.Now()
-	h.ensureMatchmakingIndexesLocked()
-	if h.expireTicketLocked(h.Tickets[key], now) != nil {
-		h.Mu.Unlock()
-		return accountBinding{}, http.StatusOK, 0
-	}
-	if generation := h.expireGenerationLocked(generationKey, now); generation != nil && generation.Canceled {
-		h.Mu.Unlock()
-		return accountBinding{}, http.StatusConflict, 0
-	}
-	atCapacity := h.matchmakingAdmissionFullLocked(true, now)
-	h.Mu.Unlock()
-	if atCapacity {
-		return accountBinding{}, http.StatusServiceUnavailable, 0
+	if admit, status := h.admitsAccountTicket(key, req.RegistrationToken); !admit {
+		return accountBinding{}, status, 0
 	}
 	if req.QueueGrant == "" {
 		return accountBinding{}, http.StatusBadRequest, 0
@@ -176,6 +162,27 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	return binding, http.StatusOK, 0
 }
 
+// admitsAccountTicket reports whether a registration would create a ticket, so
+// that a grant is only redeemed for one. Otherwise the status is OK when the
+// ticket already exists, or the reason to refuse it.
+func (h *lobbyHandler) admitsAccountTicket(key, registrationToken string) (bool, int) {
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	now := time.Now()
+	h.ensureMatchmakingIndexesLocked()
+	if h.expireTicketLocked(h.Tickets[key], now) != nil {
+		return false, http.StatusOK
+	}
+	generationKey := matchmakingGenerationKey(key, nil, registrationToken)
+	if generation := h.expireGenerationLocked(generationKey, now); generation != nil && generation.Canceled {
+		return false, http.StatusConflict
+	}
+	if h.matchmakingAdmissionFullLocked(true, now) {
+		return false, http.StatusServiceUnavailable
+	}
+	return true, http.StatusOK
+}
+
 func newAccountPairing(host, client *MatchmakingTicket) *accountPairing {
 	digest := sha256.Sum256([]byte(host.account.ID + client.account.ID))
 	return &accountPairing{
@@ -196,34 +203,42 @@ func minTime(a, b time.Time) time.Time {
 	return a
 }
 
-func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketID, token string) {
-	if h.Accounts == nil {
-		return
-	}
+// claimAccountRegistration returns the ticket's match when it is due to be
+// registered with the account service. The claim keeps the other player's
+// request from registering it at the same time.
+func (h *lobbyHandler) claimAccountRegistration(version, ticketID, token string) *Match {
 	h.Mu.Lock()
+	defer h.Mu.Unlock()
 	ticket := h.Tickets[matchmakingTicketKey(version, accountMatchmakingQueue, ticketID)]
 	if ticket == nil || !tokensEqual(ticket.Token, token) {
-		h.Mu.Unlock()
-		return
+		return nil
 	}
 	match := h.Matches[ticket.MatchedID]
 	if match == nil || match.account == nil {
-		h.Mu.Unlock()
-		return
+		return nil
 	}
 	pair := match.account
 	now := time.Now()
 	if pair.matchID != "" || pair.registering || now.Before(pair.retryAt) {
-		h.Mu.Unlock()
-		return
+		return nil
 	}
 	if !now.Before(pair.bindingDeadline) {
 		h.retireMatchLocked(match.ID, match)
-		h.Mu.Unlock()
-		return
+		return nil
 	}
 	pair.registering = true
-	h.Mu.Unlock()
+	return match
+}
+
+func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketID, token string) {
+	if h.Accounts == nil {
+		return
+	}
+	match := h.claimAccountRegistration(version, ticketID, token)
+	if match == nil {
+		return
+	}
+	pair := match.account
 
 	var confirmation struct {
 		MatchID   string    `json:"match_id"`
@@ -236,7 +251,7 @@ func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketI
 		return
 	}
 	pair.registering = false
-	now = time.Now()
+	now := time.Now()
 	if status == http.StatusConflict {
 		h.retireMatchLocked(match.ID, match)
 		return
