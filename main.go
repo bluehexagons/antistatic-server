@@ -68,8 +68,7 @@ func validateServerPorts(httpPort, tlsPort, stunPort int) error {
 }
 
 func serveHealth(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !publicReadMethod(w, r) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -137,8 +136,7 @@ var healthHTMLTemplate = template.Must(template.New("health").Parse(`<!doctype h
 </html>`))
 
 func serveHealthHTML(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !publicReadMethod(w, r) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -262,8 +260,7 @@ func main() {
 // configured autocert domain to HTTPS, preventing open redirects via Host.
 func acmeHTTPHandler(mgr *autocert.Manager, domain string) http.Handler {
 	return securityHeaders(mgr.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		if !publicReadMethod(w, r) {
 			return
 		}
 		host := r.Host

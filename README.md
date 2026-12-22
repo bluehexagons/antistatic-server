@@ -224,8 +224,9 @@ that list. Requests from a trusted proxy must contain one unambiguous, valid
 `X-Forwarded-For` or `X-Real-IP` client address. Missing or multi-hop values
 are rejected to avoid grouping unrelated clients under the proxy address.
 
-Direct loopback `GET /health` probes may omit both forwarding headers, allowing
-local service monitors to check readiness. These probes remain rate limited.
+Direct loopback `GET` and `HEAD` probes of `/health` may omit both forwarding
+headers, allowing local service monitors to check readiness. These probes remain
+rate limited.
 Other routes still require a forwarded identity when the peer is trusted, and
 malformed or conflicting forwarding headers are rejected even on `/health`.
 
@@ -266,9 +267,9 @@ validation or handler generation to the server.
 | `GET`, `HEAD` | `/robots.txt`                          | Disallow service crawling while allowing the landing page's noindex to be read         |
 | `GET`, `HEAD` | `/.well-known/security.txt`            | Optional operator-configured security disclosure contact and expiry                    |
 | `GET`, `HEAD` | `/security.txt`                        | Temporary redirect to the canonical security file when configured                      |
-| `GET`         | `/health`                              | JSON health check with live counts, split HTTP/game error logs, and aggregate activity |
-| `GET`         | `/health.html`                         | Human-readable HTML health view with the same data                                     |
-| `GET`         | `/events`                              | Upcoming recurring community queue events                                              |
+| `GET`, `HEAD` | `/health`                              | JSON health check with live counts, split HTTP/game error logs, and aggregate activity |
+| `GET`, `HEAD` | `/health.html`                         | Human-readable HTML health view with the same data                                     |
+| `GET`, `HEAD` | `/events`                              | Upcoming recurring community queue events                                              |
 | `PUT`         | `/api/v1/lobbies/{key}`                | Register/update a lobby member                                                         |
 | `DELETE`      | `/api/v1/lobbies/{key}`                | Remove a lobby member                                                                  |
 | `PUT`         | `/api/v1/matchmaking/{ticket}`         | Register, refresh, or long-poll a matchmaking ticket                                   |

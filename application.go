@@ -116,7 +116,7 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 
 func postOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		if !methodAllowed(w, r, http.MethodPost) {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}

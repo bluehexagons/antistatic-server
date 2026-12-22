@@ -523,32 +523,31 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	switch parts[2] {
-	case "lobbies":
-		w.Header().Set("Cache-Control", "no-store")
-		if len(parts) != 4 || (r.Method != http.MethodPut && r.Method != http.MethodDelete) {
-			h.respondError(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
+	w.Header().Set("Cache-Control", "no-store")
+	switch {
+	case len(parts) == 4 && parts[2] == "lobbies":
+		if h.allowMethods(w, r, http.MethodPut, http.MethodDelete) {
+			h.serveLobby(w, r, ip, parts[3])
 		}
-		h.serveLobby(w, r, ip, parts[3])
-	case "matchmaking":
-		w.Header().Set("Cache-Control", "no-store")
-		if len(parts) == 5 && parts[4] == "outcome" && r.Method == http.MethodPost {
-			if !h.Config.Features.MatchmakingReports {
-				h.respondError(w, "Not found", http.StatusNotFound)
-				return
-			}
+	case len(parts) == 4 && parts[2] == "matchmaking":
+		if h.allowMethods(w, r, http.MethodPut, http.MethodDelete) {
+			h.serveMatchmaking(w, r, ip, parts[3])
+		}
+	case len(parts) == 5 && parts[2] == "matchmaking" && parts[4] == "outcome" && h.Config.Features.MatchmakingReports:
+		if h.allowMethods(w, r, http.MethodPost) {
 			h.serveGameReport(w, r, parts[3])
-			return
 		}
-		if len(parts) != 4 || (r.Method != http.MethodPut && r.Method != http.MethodDelete) {
-			h.respondError(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		h.serveMatchmaking(w, r, ip, parts[3])
 	default:
 		h.respondError(w, "Invalid path", http.StatusNotFound)
 	}
+}
+
+func (h *lobbyHandler) allowMethods(w http.ResponseWriter, r *http.Request, methods ...string) bool {
+	if methodAllowed(w, r, methods...) {
+		return true
+	}
+	h.respondError(w, "Method not allowed", http.StatusMethodNotAllowed)
+	return false
 }
 
 // tickInterval bounds how long expired state, and any addresses in it, outlives

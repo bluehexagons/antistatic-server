@@ -1451,16 +1451,12 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 	}
 
 	var resp *matchmakingResponse
-	status := http.StatusOK
-
-	switch r.Method {
-	case http.MethodPut:
+	var status int
+	if r.Method == http.MethodPut {
 		pool := matchmakingPool{version, request.ClientVersion, request.PeerVersion, queue}
 		resp, status = h.refreshOrCreateMatchmakingTicket(ticket, pool, ip, token, tags, binding, request)
-	case http.MethodDelete:
+	} else {
 		resp, status = h.cancelMatchmaking(version, queue, ticket, token, tags, request.RegistrationToken)
-	default:
-		status = http.StatusMethodNotAllowed
 	}
 
 	if r.Method == http.MethodPut && queue == accountMatchmakingQueue && status == http.StatusOK && resp != nil && resp.Status == "waiting" {
@@ -1487,10 +1483,6 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		}
 		if status == http.StatusServiceUnavailable {
 			h.respondError(w, "Server busy", status)
-			return
-		}
-		if status == http.StatusMethodNotAllowed {
-			h.respondError(w, "Method not allowed", status)
 			return
 		}
 		if status == http.StatusForbidden {

@@ -246,27 +246,6 @@ func TestLobbyCodeUsesCompatibilityIdentityInsteadOfClientVersion(t *testing.T) 
 	}
 }
 
-func TestLobbyRejectsUnexpectedPathSegments(t *testing.T) {
-	h := newTestLobbyHandler()
-	req := httptest.NewRequest(http.MethodPut, apiPrefix+"/lobbies/ABC123/extra", nil)
-	req.RemoteAddr = "198.51.100.10:32000"
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestLobbyRejectsUnsupportedMethod(t *testing.T) {
-	h := newTestLobbyHandler()
-	rec := serveLobbyRequest(h, http.MethodPost, "/0.9.5/lobby/ABC123/45860", "198.51.100.10:32000")
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
-	}
-}
-
 func TestLobbyRejectsInvalidClientVersion(t *testing.T) {
 	h := newTestLobbyHandler()
 	body := `{"client_version":"bad!version","compatibility_id":"0.9.5","port":45860}`

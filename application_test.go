@@ -23,10 +23,39 @@ func TestApplicationRouteAssembly(t *testing.T) {
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("explicit report route reached fallback: status %d: %s", recorder.Code, recorder.Body.String())
 	}
-	recorder = httptest.NewRecorder()
-	application.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, apiPrefix+"/reports/crash", nil))
-	if recorder.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("wrong method status = %d, want 405", recorder.Code)
+}
+
+func TestRoutesNameTheirMethods(t *testing.T) {
+	application, err := newApplicationHandler(applicationConfig{}, newTestLobbyHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(application.Close)
+	for _, test := range []struct {
+		method, path string
+		want         int
+		allow        string
+	}{
+		{http.MethodGet, "/health", http.StatusOK, ""},
+		{http.MethodHead, "/health", http.StatusOK, ""},
+		{http.MethodPost, "/health", http.StatusMethodNotAllowed, "GET, HEAD"},
+		{http.MethodHead, "/health.html", http.StatusOK, ""},
+		{http.MethodDelete, "/health.html", http.StatusMethodNotAllowed, "GET, HEAD"},
+		{http.MethodHead, "/events", http.StatusOK, ""},
+		{http.MethodPut, "/events", http.StatusMethodNotAllowed, "GET, HEAD"},
+		{http.MethodGet, apiPrefix + "/reports/crash", http.StatusMethodNotAllowed, "POST"},
+		{http.MethodPut, apiPrefix + "/metrics/gameplay", http.StatusMethodNotAllowed, "POST"},
+		{http.MethodPost, apiPrefix + "/lobbies/ABC123", http.StatusMethodNotAllowed, "PUT, DELETE"},
+		{http.MethodPut, apiPrefix + "/lobbies/ABC123/extra", http.StatusNotFound, ""},
+		{http.MethodGet, apiPrefix + "/matchmaking/ticket-a", http.StatusMethodNotAllowed, "PUT, DELETE"},
+		{http.MethodPut, apiPrefix + "/matchmaking/ticket-a/outcome", http.StatusMethodNotAllowed, "POST"},
+		{http.MethodPost, apiPrefix + "/matchmaking/ticket-a/extra", http.StatusNotFound, ""},
+	} {
+		recorder := httptest.NewRecorder()
+		application.ServeHTTP(recorder, httptest.NewRequest(test.method, test.path, nil))
+		if recorder.Code != test.want || recorder.Header().Get("Allow") != test.allow {
+			t.Errorf("%s %s = %d, Allow %q, want %d, Allow %q", test.method, test.path, recorder.Code, recorder.Header().Get("Allow"), test.want, test.allow)
+		}
 	}
 }
 

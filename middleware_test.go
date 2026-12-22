@@ -135,6 +135,7 @@ func TestRateLimiterAllowsOnlyDirectLoopbackHealthProbes(t *testing.T) {
 	}{
 		{"IPv4 probe", "GET", "/health", "127.0.0.1:12345", nil, http.StatusOK},
 		{"IPv6 probe", "GET", "/health", "[::1]:12345", nil, http.StatusOK},
+		{"HEAD probe", "HEAD", "/health", "127.0.0.1:12345", nil, http.StatusOK},
 		{"non-loopback proxy", "GET", "/health", "10.0.0.1:12345", nil, http.StatusBadRequest},
 		{"application route", "GET", "/", "127.0.0.1:12345", nil, http.StatusBadRequest},
 		{"health HTML", "GET", "/health.html", "127.0.0.1:12345", nil, http.StatusBadRequest},

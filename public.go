@@ -13,10 +13,9 @@ import (
 )
 
 func publicReadMethod(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+	if methodAllowed(w, r, http.MethodGet, http.MethodHead) {
 		return true
 	}
-	w.Header().Set("Allow", "GET, HEAD")
 	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	return false
 }

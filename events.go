@@ -78,8 +78,7 @@ func recurringQueueEvents(definitions []QueueEventConfig, now time.Time) []recur
 
 func eventsHandler(definitions []QueueEventConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		if !publicReadMethod(w, r) {
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=300")

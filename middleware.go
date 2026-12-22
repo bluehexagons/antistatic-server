@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -122,6 +123,16 @@ func securityHeaders(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// methodAllowed reports whether a route takes the request's method. When it does
+// not, the response names the methods it takes, as HTTP requires of a 405.
+func methodAllowed(w http.ResponseWriter, r *http.Request, methods ...string) bool {
+	if slices.Contains(methods, r.Method) {
+		return true
+	}
+	w.Header().Set("Allow", strings.Join(methods, ", "))
+	return false
 }
 
 func isIngestionPath(path string) bool {
@@ -298,7 +309,7 @@ func (rl *rateLimiter) middleware(next http.Handler) http.Handler {
 		// Local health monitors connect directly, without a forwarded identity.
 		// Keep this exception out of getClientIP so application endpoints never
 		// treat a proxy's address as the identity of one of its clients.
-		if ip == "" && r.Method == http.MethodGet && r.URL.Path == "/health" &&
+		if ip == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/health" &&
 			len(r.Header.Values("X-Forwarded-For")) == 0 && len(r.Header.Values("X-Real-IP")) == 0 {
 			if remote := net.ParseIP(remoteIP(r)); remote != nil && remote.IsLoopback() {
 				ip = remote.String()
