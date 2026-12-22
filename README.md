@@ -677,7 +677,9 @@ The account queue pairs its own tickets. A pairing remains `waiting` until
 the account service accepts the assignment, then both players receive the
 same `match.account_match_id`. Account registration retries reuse the same
 assignment. Calls to the account API count against the optional long-poll
-budget. The account API handles win, loss, and draw reports.
+budget. The account API handles win, loss, and draw reports. When a call to it
+fails, the log says why, such as `unexpected status 401` for a relay token that
+the two servers do not share. It writes at most one such message per minute.
 Guest quick play and Match by Code can operate independently during an
 account API outage.
 

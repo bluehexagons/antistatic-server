@@ -8,15 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 )
 
 const accountMatchmakingQueue = "account-quickplay"
+
+// An outage fails every search, so failures share one log message per interval.
+const accountFailureLogInterval = time.Minute
 
 func secureAccountRequest(r *http.Request, clientIP string) bool {
 	return requestIsHTTPS(r) || net.ParseIP(clientIP).IsLoopback()
@@ -35,6 +40,9 @@ type accountAPI struct {
 	client         *http.Client
 	redeemInflight chan struct{}
 	matchInflight  chan struct{}
+	logMu          sync.Mutex
+	failures       int // Since the last message about them.
+	nextFailureLog time.Time
 }
 
 func newAccountAPI(origin, token string) (*accountAPI, error) {
@@ -60,9 +68,27 @@ func newAccountAPI(origin, token string) (*accountAPI, error) {
 	}, nil
 }
 
+// accountReply is a successful response from the account service.
+type accountReply interface {
+	usable(now time.Time) bool
+}
+
 type accountBinding struct {
 	ID        string    `json:"binding_id"`
 	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (b *accountBinding) usable(now time.Time) bool {
+	return accountBindingPattern.MatchString(b.ID) && now.Before(b.ExpiresAt)
+}
+
+type accountConfirmation struct {
+	MatchID   string    `json:"match_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (c *accountConfirmation) usable(now time.Time) bool {
+	return accountMatchIDPattern.MatchString(c.MatchID) && now.Before(c.ExpiresAt)
 }
 
 type accountParticipant struct {
@@ -87,11 +113,14 @@ type accountPairing struct {
 	matchID         string
 }
 
-func (a *accountAPI) post(ctx context.Context, slots chan struct{}, path string, input, output any) (int, time.Duration) {
+// post calls the account service. It returns 200 with a usable reply, any other
+// status with the delay that the service asked for, or 503 without an answer.
+func (a *accountAPI) post(ctx context.Context, slots chan struct{}, path string, input any, reply accountReply) (int, time.Duration) {
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	default:
+		a.logFailure(path, errors.New("too many calls in progress"))
 		return http.StatusServiceUnavailable, 0
 	}
 	body, err := json.Marshal(input)
@@ -106,20 +135,48 @@ func (a *accountAPI) post(ctx context.Context, slots chan struct{}, path string,
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	resp, err := a.client.Do(req)
 	if err != nil {
+		a.logFailure(path, err)
 		return http.StatusServiceUnavailable, 0
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
-		decoder := json.NewDecoder(io.LimitReader(resp.Body, 8<<10))
-		if err := decoder.Decode(output); err != nil {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated:
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(reply); err != nil {
+			a.logFailure(path, fmt.Errorf("unreadable reply: %w", err))
 			return http.StatusServiceUnavailable, 0
 		}
+		if !reply.usable(time.Now()) {
+			a.logFailure(path, errors.New("reply is malformed, or expired by this server's clock"))
+			return http.StatusServiceUnavailable, 0
+		}
+		return http.StatusOK, 0
+	case http.StatusConflict:
+		// An answer about these players rather than a failure.
+	default:
+		a.logFailure(path, fmt.Errorf("unexpected status %d", resp.StatusCode))
 	}
 	var retry time.Duration
 	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 		retry = time.Duration(min(seconds, 600)) * time.Second
 	}
 	return resp.StatusCode, retry
+}
+
+// logFailure records why the account service was no use. Players only see that
+// their search failed, and a wrong relay token looks the same as an outage.
+func (a *accountAPI) logFailure(path string, err error) {
+	if errors.Is(err, context.Canceled) {
+		return // The player hung up.
+	}
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	a.failures++
+	now := time.Now()
+	if now.Before(a.nextFailureLog) {
+		return
+	}
+	slog.Error("Account service call failed", "path", path, "error", err, "failures", a.failures)
+	a.failures, a.nextFailureLog = 0, now.Add(accountFailureLogInterval)
 }
 
 func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token string, req matchmakingRequest) (accountBinding, int, time.Duration) {
@@ -156,7 +213,7 @@ func (h *lobbyHandler) prepareAccountTicket(ctx context.Context, ticketID, token
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		return accountBinding{}, http.StatusServiceUnavailable, retry
 	}
-	if status != http.StatusOK || !accountBindingPattern.MatchString(binding.ID) || !time.Now().Before(binding.ExpiresAt) {
+	if status != http.StatusOK {
 		return accountBinding{}, http.StatusServiceUnavailable, 0
 	}
 	return binding, http.StatusOK, 0
@@ -239,10 +296,7 @@ func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketI
 	}
 	pair := match.account
 
-	var confirmation struct {
-		MatchID   string    `json:"match_id"`
-		ExpiresAt time.Time `json:"expires_at"`
-	}
+	var confirmation accountConfirmation
 	status, retry := h.Accounts.post(ctx, h.Accounts.matchInflight, "/v1/relay/matches", pair.assignment, &confirmation)
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
@@ -255,8 +309,7 @@ func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketI
 		h.retireMatchLocked(match.ID, match)
 		return
 	}
-	if (status != http.StatusOK && status != http.StatusCreated) || !accountMatchIDPattern.MatchString(confirmation.MatchID) ||
-		!now.Before(confirmation.ExpiresAt) {
+	if status != http.StatusOK {
 		if !now.Before(pair.bindingDeadline) {
 			h.retireMatchLocked(match.ID, match)
 		} else {

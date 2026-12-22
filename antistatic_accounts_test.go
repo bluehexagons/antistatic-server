@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -246,6 +248,67 @@ func TestAccountGrantRedemptionCountsTowardLongPoll(t *testing.T) {
 	})
 }
 
+// Players see the same 503 whatever is wrong, so the log has to tell a wrong
+// relay token from an outage without repeating itself for every search.
+func TestAccountServiceFailuresAreExplained(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api, err := newAccountAPI("https://accounts.example", "test_relay_credential_for_account_db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := func(status int, body string) roundTripFunc {
+			return func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				w.WriteHeader(status)
+				w.WriteString(body)
+				return w.Result(), nil
+			}
+		}
+		fail := func(err error) roundTripFunc {
+			return func(*http.Request) (*http.Response, error) { return nil, err }
+		}
+		const id = `"binding_id":"qg_00000000000000000000000000000001"`
+		logs := captureLog(t)
+		for _, test := range []struct {
+			name      string
+			transport roundTripFunc
+			want      int
+			logged    string
+		}{
+			{"usable reply", reply(http.StatusOK, `{`+id+`,"expires_at":"2100-01-01T00:00:00Z"}`), http.StatusOK, ""},
+			{"refused grant", reply(http.StatusConflict, ""), http.StatusConflict, ""},
+			{"client left", fail(context.Canceled), http.StatusServiceUnavailable, ""},
+			{"wrong relay token", reply(http.StatusUnauthorized, ""), http.StatusUnauthorized, "unexpected status 401"},
+			{"no connection", fail(errors.New("connection refused")), http.StatusServiceUnavailable, "connection refused"},
+			{"not JSON", reply(http.StatusOK, "<html>"), http.StatusServiceUnavailable, "unreadable reply"},
+			{"slow account clock", reply(http.StatusOK, `{`+id+`,"expires_at":"1999-01-01T00:00:00Z"}`), http.StatusServiceUnavailable, "expired"},
+		} {
+			time.Sleep(accountFailureLogInterval)
+			logs.records = nil
+			api.client.Transport = test.transport
+			for range 3 {
+				if status, _ := api.post(t.Context(), api.redeemInflight, "/redeem", nil, &accountBinding{}); status != test.want {
+					t.Errorf("%s returned %d, want %d", test.name, status, test.want)
+				}
+			}
+			if test.logged == "" && len(logs.records) == 0 {
+				continue
+			}
+			if len(logs.records) != 1 || logs.records[0].Level != "ERROR" || test.logged == "" || !strings.Contains(logs.records[0].Error, test.logged) {
+				t.Errorf("%s logged %+v, want one error with %q", test.name, logs.records, test.logged)
+			}
+		}
+
+		// The next message accounts for the ones that were left out.
+		time.Sleep(accountFailureLogInterval)
+		logs.records = nil
+		api.post(t.Context(), api.redeemInflight, "/redeem", nil, &accountBinding{})
+		if len(logs.records) != 1 || logs.records[0].Failures != 3 {
+			t.Errorf("after two unlogged failures, the next logged %+v, want 3 failures", logs.records)
+		}
+	})
+}
+
 func TestAccountPrepareSkipsRedeemWhenCanceledAndSeparatesInflight(t *testing.T) {
 	var redeemCalls atomic.Int32
 	var matchCalls atomic.Int32
@@ -322,7 +385,7 @@ func TestAccountPrepareSkipsRedeemWhenCanceledAndSeparatesInflight(t *testing.T)
 	}); status != http.StatusServiceUnavailable {
 		t.Fatalf("saturated redeem semaphore status=%d, want 503", status)
 	}
-	var out map[string]any
+	var out accountConfirmation
 	if code, _ := api.post(t.Context(), api.matchInflight, "/v1/relay/matches", map[string]string{}, &out); code != http.StatusOK || matchCalls.Load() != 1 {
 		t.Fatalf("saturated redeem semaphore blocked match confirmation: code=%d calls=%d", code, matchCalls.Load())
 	}

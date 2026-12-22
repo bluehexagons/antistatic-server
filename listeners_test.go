@@ -85,7 +85,10 @@ func TestListenerStartupFailures(t *testing.T) {
 	check("no listeners enabled")
 }
 
-type logRecord struct{ Level, Msg, Addr string }
+type logRecord struct {
+	Level, Msg, Addr, Error string
+	Failures                int
+}
 
 // logSink collects the structured log in place of the process's logger.
 type logSink struct {
