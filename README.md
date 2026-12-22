@@ -143,6 +143,9 @@ When a capacity limit is reached, new state-creating requests return `503 Servic
 At lobby capacity, admission checks for expired lobbies at most once per second.
 At the total ticket limit, new matchmaking registrations evict the oldest
 report-only ticket. Active searches and matches are never evicted for reports.
+A report collection that reaches either of its limits drops its oldest records,
+a tenth of the limit at a time, and logs a warning. It never refuses a new
+report for being full.
 
 ### Environment variables
 

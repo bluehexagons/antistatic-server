@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,15 +21,26 @@ import (
 
 const (
 	storeTimePrecision = 15 * time.Minute
-	maxStoreFileBytes  = 64 << 20
-	maxStoreReadBytes  = maxStoreFileBytes
 	maxStoreLineBytes  = 32 << 10
-	maxStoreRecords    = 10000
-	storeTrimBatchSize = 1000
 	netplayQueueSize   = 64
 	netplayMaxAttempts = 2
 	netplayRetryDelay  = 10 * time.Millisecond
 )
+
+// storeLimits bounds a collection. Reaching either limit drops the oldest
+// records, so a full collection still accepts new ones.
+type storeLimits struct {
+	records int
+	bytes   int64
+}
+
+var defaultStoreLimits = storeLimits{records: 10000, bytes: 64 << 20}
+
+// trimmed is what a full collection is cut down to. The tenth it frees keeps
+// the next appends from each having to rewrite the file.
+func (l storeLimits) trimmed() storeLimits {
+	return storeLimits{records: l.records - l.records/10, bytes: l.bytes - l.bytes/10}
+}
 
 const (
 	crashRetention    = 90 * 24 * time.Hour
@@ -37,7 +49,6 @@ const (
 	netplayRetention  = 90 * 24 * time.Hour
 )
 
-var errStoreFull = errors.New("report store is full")
 var errCollectionDisabled = errors.New("report collection is disabled")
 
 type storeCollection string
@@ -93,71 +104,70 @@ func collectionRetention(collection storeCollection) time.Duration {
 	}
 }
 
-type crashRecord struct {
+// recordHeader holds the fields the store itself relies on. Records without
+// an event ID are not deduplicated by one.
+type recordHeader struct {
 	ID         string    `json:"id"`
 	ServerTime time.Time `json:"server_time"`
 	AppVersion string    `json:"app_version"`
-	EventID    string    `json:"event_id"`
-	Platform   string    `json:"platform"`
-	Arch       string    `json:"arch"`
-	ReasonCode string    `json:"reason_code"`
-	Symbols    []string  `json:"symbols,omitempty"`
+	EventID    string    `json:"event_id,omitempty"`
+}
+
+func (h *recordHeader) header() *recordHeader { return h }
+
+// recordPointer lets generic code reach the header embedded in a record type.
+type recordPointer[T any] interface {
+	*T
+	header() *recordHeader
+}
+
+type crashRecord struct {
+	recordHeader
+	Platform   string   `json:"platform"`
+	Arch       string   `json:"arch"`
+	ReasonCode string   `json:"reason_code"`
+	Symbols    []string `json:"symbols,omitempty"`
 }
 
 type feedbackRecord struct {
-	ID              string    `json:"id"`
-	ServerTime      time.Time `json:"server_time"`
-	AppVersion      string    `json:"app_version"`
-	EventID         string    `json:"event_id"`
-	Category        string    `json:"category"`
-	Subject         string    `json:"subject"`
-	Body            string    `json:"body"`
-	RelatedReportID string    `json:"related_report_id,omitempty"`
+	recordHeader
+	Category        string `json:"category"`
+	Subject         string `json:"subject"`
+	Body            string `json:"body"`
+	RelatedReportID string `json:"related_report_id,omitempty"`
 }
 
 type gameplayRecord struct {
-	ID                string    `json:"id"`
-	ServerTime        time.Time `json:"server_time"`
-	AppVersion        string    `json:"app_version"`
-	EventID           string    `json:"event_id"`
-	Mode              string    `json:"mode"`
-	Stage             string    `json:"stage"`
-	Character         string    `json:"character"`
-	OpponentCharacter string    `json:"opponent_character"`
-	Online            bool      `json:"online"`
-	Completed         bool      `json:"completed"`
-	DurationFrames    int       `json:"duration_frames"`
-	LocalPlayers      int       `json:"local_players"`
-	CPUPlayers        int       `json:"cpu_players"`
-	Result            string    `json:"result"`
+	recordHeader
+	Mode              string `json:"mode"`
+	Stage             string `json:"stage"`
+	Character         string `json:"character"`
+	OpponentCharacter string `json:"opponent_character"`
+	Online            bool   `json:"online"`
+	Completed         bool   `json:"completed"`
+	DurationFrames    int    `json:"duration_frames"`
+	LocalPlayers      int    `json:"local_players"`
+	CPUPlayers        int    `json:"cpu_players"`
+	Result            string `json:"result"`
 }
 
 type performanceRecord struct {
-	ID               string    `json:"id"`
-	ServerTime       time.Time `json:"server_time"`
-	AppVersion       string    `json:"app_version"`
-	EventID          string    `json:"event_id"`
-	Platform         string    `json:"platform"`
-	Arch             string    `json:"arch"`
-	RendererFamily   string    `json:"renderer_family"`
-	GPUVendor        string    `json:"gpu_vendor"`
-	MemoryGiBBucket  string    `json:"memory_gib_bucket"`
-	CPUCoresBucket   string    `json:"cpu_cores_bucket"`
-	ResolutionBucket string    `json:"resolution_bucket"`
-	SampleFrames     int       `json:"sample_frames"`
-	FrameMsAvg       float64   `json:"frame_ms_avg"`
-	FrameMsP95       float64   `json:"frame_ms_p95"`
+	recordHeader
+	Platform         string  `json:"platform"`
+	Arch             string  `json:"arch"`
+	RendererFamily   string  `json:"renderer_family"`
+	GPUVendor        string  `json:"gpu_vendor"`
+	MemoryGiBBucket  string  `json:"memory_gib_bucket"`
+	CPUCoresBucket   string  `json:"cpu_cores_bucket"`
+	ResolutionBucket string  `json:"resolution_bucket"`
+	SampleFrames     int     `json:"sample_frames"`
+	FrameMsAvg       float64 `json:"frame_ms_avg"`
+	FrameMsP95       float64 `json:"frame_ms_p95"`
 }
 
 type netplayRecord struct {
-	ID         string    `json:"id"`
-	ServerTime time.Time `json:"server_time"`
-	AppVersion string    `json:"app_version"`
-	Event      string    `json:"event"`
-}
-
-type netplayJob struct {
-	record netplayRecord
+	recordHeader
+	Event string `json:"event"`
 }
 
 type dedupeEntry struct {
@@ -188,6 +198,7 @@ func openReportAppend(path string) (*os.File, error) {
 
 type reportStore struct {
 	root           string
+	limits         storeLimits
 	collections    []storeCollection
 	enabled        map[storeCollection]bool
 	mu             sync.Mutex
@@ -196,7 +207,7 @@ type reportStore struct {
 	netplayMu      sync.Mutex
 	netplayIDs     map[string]struct{}
 	netplayPending map[string]struct{}
-	netplayQueue   chan netplayJob
+	netplayQueue   chan netplayRecord
 	netplayClosed  bool
 	netplayWorker  sync.Once
 	netplayWG      sync.WaitGroup
@@ -220,13 +231,14 @@ func newReportStoreForFeatures(root string, features FeatureConfig) (*reportStor
 
 	store := &reportStore{
 		root:           root,
+		limits:         defaultStoreLimits,
 		collections:    reportCollections(features),
 		enabled:        make(map[storeCollection]bool),
 		dedupe:         make(map[storeCollection]map[string]dedupeEntry),
 		counts:         make(map[storeCollection]int),
 		netplayIDs:     make(map[string]struct{}),
 		netplayPending: make(map[string]struct{}),
-		netplayQueue:   make(chan netplayJob, netplayQueueSize),
+		netplayQueue:   make(chan netplayRecord, netplayQueueSize),
 		openAppend: func(path string) (appendFile, error) {
 			return openReportAppend(path)
 		},
@@ -293,37 +305,6 @@ func (s *reportStore) eventDigest(collection storeCollection, eventID string) st
 	return hex.EncodeToString(value[:])
 }
 
-func (s *reportStore) recordForStorage(collection storeCollection, record any, digests map[string]string) any {
-	digestEventID := func(eventID string) string {
-		digest := s.eventDigest(collection, eventID)
-		digests[digest] = eventID
-		return digest
-	}
-	switch value := record.(type) {
-	case crashRecord:
-		value.EventID = digestEventID(value.EventID)
-		return value
-	case feedbackRecord:
-		value.EventID = digestEventID(value.EventID)
-		return value
-	case gameplayRecord:
-		value.EventID = digestEventID(value.EventID)
-		return value
-	case performanceRecord:
-		value.EventID = digestEventID(value.EventID)
-		return value
-	default:
-		return record
-	}
-}
-
-func (s *reportStore) restoreEventID(collection storeCollection, eventID string) string {
-	if value, ok := s.eventDigests[collection][eventID]; ok {
-		return value
-	}
-	return eventID
-}
-
 // newStoreEncoder writes one record per line. Records are only read back as
 // JSON, so skip HTML escaping: it turns every <, > and & into six bytes, which
 // could push an accepted report past maxStoreLineBytes.
@@ -333,38 +314,44 @@ func newStoreEncoder(w io.Writer) *json.Encoder {
 	return encoder
 }
 
-func (s *reportStore) appendJSONLocked(collection storeCollection, record any) error {
+// encodeRecord writes a record as one line. A digest stands in for its event
+// ID, and digests lets this process, but nobody reading the file, map it back.
+func encodeRecord[T any, P recordPointer[T]](s *reportStore, encoder *json.Encoder, collection storeCollection, record T, digests map[string]string) error {
+	if header := P(&record).header(); header.EventID != "" {
+		digest := s.eventDigest(collection, header.EventID)
+		digests[digest] = header.EventID
+		header.EventID = digest
+	}
+	return encoder.Encode(record)
+}
+
+func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, record T) error {
 	if !s.enabled[collection] {
 		return errCollectionDisabled
 	}
 	digests := make(map[string]string, 1)
 	var line bytes.Buffer
-	if err := newStoreEncoder(&line).Encode(s.recordForStorage(collection, record, digests)); err != nil {
+	if err := encodeRecord[T, P](s, newStoreEncoder(&line), collection, record, digests); err != nil {
 		return err
 	}
 	if line.Len() > maxStoreLineBytes {
 		return errors.New("stored record is too large")
 	}
 	path := s.collectionPath(collection)
-	if s.counts[collection] >= maxStoreRecords {
-		if err := s.trimOldestLocked(collection, s.now(), maxStoreRecords-storeTrimBatchSize); err != nil {
-			return err
-		}
-	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	if info.Size()+int64(line.Len()) > maxStoreFileBytes {
-		if err := s.compactCollectionLocked(collection, s.now()); err != nil {
+	if s.counts[collection] >= s.limits.records || info.Size()+int64(line.Len()) > s.limits.bytes {
+		stored := s.counts[collection]
+		if err := rewriteRecordsLocked[T, P](s, collection, s.now(), s.limits.trimmed()); err != nil {
 			return err
 		}
+		slog.Warn("Report collection reached its limit; dropped its oldest records",
+			"collection", collection, "dropped", stored-s.counts[collection])
 		info, err = os.Stat(path)
 		if err != nil {
 			return err
-		}
-		if info.Size()+int64(line.Len()) > maxStoreFileBytes {
-			return errStoreFull
 		}
 	}
 
@@ -384,9 +371,7 @@ func (s *reportStore) appendJSONLocked(collection storeCollection, record any) e
 	if err := file.Sync(); err != nil {
 		return rollbackAppend(file, originalSize, err)
 	}
-	for digest, eventID := range digests {
-		s.eventDigests[collection][digest] = eventID
-	}
+	maps.Copy(s.eventDigests[collection], digests)
 	s.counts[collection]++
 	return nil
 }
@@ -397,100 +382,64 @@ func rollbackAppend(file appendFile, originalSize int64, cause error) error {
 	return errors.Join(cause, truncateErr, syncErr)
 }
 
-func (s *reportStore) appendCrash(request crashRequest) (string, bool, error) {
+// appendReport stores a client's report, or finds the one already stored for
+// the same event ID, and returns the ID of the stored report.
+func appendReport[T any, P recordPointer[T]](s *reportStore, collection storeCollection, idPrefix string, record T) (id string, duplicate bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	header := P(&record).header()
 	now := roundedStoreTime(s.now())
-	if id, ok := s.deduplicatedLocked(crashCollection, request.EventID, now); ok {
+	if id, ok := s.deduplicatedLocked(collection, header.EventID, now); ok {
 		return id, true, nil
 	}
-	id, err := generateStoredID("cr")
+	id, err = generateStoredID(idPrefix)
 	if err != nil {
 		return "", false, err
 	}
-	record := crashRecord{
-		ID: id, ServerTime: now, AppVersion: request.AppVersion, EventID: request.EventID,
-		Platform: request.Platform, Arch: request.Arch, ReasonCode: request.ReasonCode,
-		Symbols: append([]string(nil), request.Symbols...),
-	}
-	if err := s.appendJSONLocked(crashCollection, record); err != nil {
+	header.ID, header.ServerTime = id, now
+	if err := appendRecordLocked[T, P](s, collection, record); err != nil {
 		return "", false, err
 	}
-	s.dedupe[crashCollection][request.EventID] = dedupeEntry{ID: id, Time: now}
+	s.dedupe[collection][header.EventID] = dedupeEntry{ID: id, Time: now}
 	return id, false, nil
+}
+
+func (s *reportStore) appendCrash(request crashRequest) (string, bool, error) {
+	return appendReport(s, crashCollection, "cr", crashRecord{
+		recordHeader: recordHeader{AppVersion: request.AppVersion, EventID: request.EventID},
+		Platform:     request.Platform, Arch: request.Arch, ReasonCode: request.ReasonCode,
+		Symbols: request.Symbols,
+	})
 }
 
 func (s *reportStore) appendFeedback(request feedbackRequest, version string) (string, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := roundedStoreTime(s.now())
-	if id, ok := s.deduplicatedLocked(feedbackCollection, request.EventID, now); ok {
-		return id, true, nil
-	}
-	id, err := generateStoredID("fb")
-	if err != nil {
-		return "", false, err
-	}
-	record := feedbackRecord{
-		ID: id, ServerTime: now, AppVersion: version, EventID: request.EventID,
-		Category: request.Category, Subject: request.Subject, Body: request.Body,
+	return appendReport(s, feedbackCollection, "fb", feedbackRecord{
+		recordHeader: recordHeader{AppVersion: version, EventID: request.EventID},
+		Category:     request.Category, Subject: request.Subject, Body: request.Body,
 		RelatedReportID: request.RelatedReportID,
-	}
-	if err := s.appendJSONLocked(feedbackCollection, record); err != nil {
-		return "", false, err
-	}
-	s.dedupe[feedbackCollection][request.EventID] = dedupeEntry{ID: id, Time: now}
-	return id, false, nil
+	})
 }
 
 func (s *reportStore) appendGameplay(request gameplayRequest, version string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := roundedStoreTime(s.now())
-	if _, ok := s.deduplicatedLocked(gameplayCollection, request.EventID, now); ok {
-		return true, nil
-	}
-	id, err := generateStoredID("gm")
-	if err != nil {
-		return false, err
-	}
-	record := gameplayRecord{
-		ID: id, ServerTime: now, AppVersion: version, EventID: request.EventID,
-		Mode: request.Mode, Stage: request.Stage, Character: request.Character,
+	_, duplicate, err := appendReport(s, gameplayCollection, "gm", gameplayRecord{
+		recordHeader: recordHeader{AppVersion: version, EventID: request.EventID},
+		Mode:         request.Mode, Stage: request.Stage, Character: request.Character,
 		OpponentCharacter: request.OpponentCharacter, Online: *request.Online,
 		Completed: *request.Completed, DurationFrames: request.DurationFrames,
 		LocalPlayers: request.LocalPlayers, CPUPlayers: request.CPUPlayers, Result: request.Result,
-	}
-	if err := s.appendJSONLocked(gameplayCollection, record); err != nil {
-		return false, err
-	}
-	s.dedupe[gameplayCollection][request.EventID] = dedupeEntry{ID: id, Time: now}
-	return false, nil
+	})
+	return duplicate, err
 }
 
 func (s *reportStore) appendPerformance(request performanceRequest, version string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := roundedStoreTime(s.now())
-	if _, ok := s.deduplicatedLocked(performanceCollection, request.EventID, now); ok {
-		return true, nil
-	}
-	id, err := generateStoredID("pm")
-	if err != nil {
-		return false, err
-	}
-	record := performanceRecord{
-		ID: id, ServerTime: now, AppVersion: version, EventID: request.EventID,
-		Platform: request.Platform, Arch: request.Arch, RendererFamily: request.RendererFamily,
+	_, duplicate, err := appendReport(s, performanceCollection, "pm", performanceRecord{
+		recordHeader: recordHeader{AppVersion: version, EventID: request.EventID},
+		Platform:     request.Platform, Arch: request.Arch, RendererFamily: request.RendererFamily,
 		GPUVendor: request.GPUVendor, MemoryGiBBucket: request.MemoryGiBBucket,
 		CPUCoresBucket: request.CPUCoresBucket, ResolutionBucket: request.ResolutionBucket,
 		SampleFrames: request.SampleFrames, FrameMsAvg: request.FrameMsAvg, FrameMsP95: request.FrameMsP95,
-	}
-	if err := s.appendJSONLocked(performanceCollection, record); err != nil {
-		return false, err
-	}
-	s.dedupe[performanceCollection][request.EventID] = dedupeEntry{ID: id, Time: now}
-	return false, nil
+	})
+	return duplicate, err
 }
 
 func (s *reportStore) appendNetplay(record netplayRecord) error {
@@ -511,7 +460,7 @@ func (s *reportStore) appendNetplay(record netplayRecord) error {
 	if record.ServerTime.IsZero() {
 		record.ServerTime = roundedStoreTime(s.now())
 	}
-	if err := s.appendJSONLocked(netplayCollection, record); err != nil {
+	if err := appendRecordLocked(s, netplayCollection, record); err != nil {
 		return err
 	}
 	s.netplayMu.Lock()
@@ -521,7 +470,7 @@ func (s *reportStore) appendNetplay(record netplayRecord) error {
 }
 
 func (s *reportStore) enqueueNetplay(reportID, version, event string) bool {
-	record := netplayRecord{ID: reportID, AppVersion: version, Event: event}
+	record := netplayRecord{recordHeader: recordHeader{ID: reportID, AppVersion: version}, Event: event}
 	s.netplayMu.Lock()
 	defer s.netplayMu.Unlock()
 	if _, ok := s.netplayIDs[reportID]; ok {
@@ -537,7 +486,7 @@ func (s *reportStore) enqueueNetplay(reportID, version, event string) bool {
 	s.startNetplayWorker()
 
 	select {
-	case s.netplayQueue <- netplayJob{record: record}:
+	case s.netplayQueue <- record:
 		return true
 	default:
 	}
@@ -548,22 +497,22 @@ func (s *reportStore) enqueueNetplay(reportID, version, event string) bool {
 func (s *reportStore) startNetplayWorker() {
 	s.netplayWorker.Do(func() {
 		s.netplayWG.Go(func() {
-			for job := range s.netplayQueue {
+			for record := range s.netplayQueue {
 				var err error
 				for attempt := range netplayMaxAttempts {
 					if attempt > 0 {
 						time.Sleep(netplayRetryDelay)
 					}
-					err = s.appendNetplay(job.record)
+					err = s.appendNetplay(record)
 					if err == nil {
 						break
 					}
 				}
 				s.netplayMu.Lock()
-				delete(s.netplayPending, job.record.ID)
+				delete(s.netplayPending, record.ID)
 				s.netplayMu.Unlock()
 				if err != nil {
-					slog.Error("Netplay report storage failed", "error", err, "reportID", job.record.ID)
+					slog.Error("Netplay report storage failed", "error", err, "reportID", record.ID)
 				}
 			}
 		})
@@ -580,34 +529,29 @@ func (s *reportStore) Close() {
 	})
 }
 
-func readRecordsLocked[T any](s *reportStore, collection storeCollection, recordTime func(T) time.Time, now time.Time) ([]T, error) {
-	records := make([]T, 0)
-	err := scanRecordsLocked(s, collection, recordTime, now, func(record T) {
+// readRecordsLocked returns the latest valid records that fit within limits,
+// oldest first.
+func readRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, limits storeLimits) ([]T, error) {
+	var records []T
+	var sizes []int
+	total := int64(0)
+	err := scanRecordsLocked[T, P](s, collection, now, func(record T, size int) {
 		records = append(records, record)
-		if len(records) > maxStoreRecords*2 {
-			records = append([]T(nil), records[len(records)-maxStoreRecords:]...)
+		sizes = append(sizes, size)
+		total += int64(size)
+		for len(records) > limits.records || total > limits.bytes {
+			total -= int64(sizes[0])
+			records, sizes = records[1:], sizes[1:]
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(records) > maxStoreRecords {
-		records = records[len(records)-maxStoreRecords:]
-	}
 	return records, nil
 }
 
-func countRecordsLocked[T any](s *reportStore, collection storeCollection, recordTime func(T) time.Time, now time.Time) (int, error) {
-	count := 0
-	err := scanRecordsLocked(s, collection, recordTime, now, func(T) {
-		if count < maxStoreRecords {
-			count++
-		}
-	})
-	return count, err
-}
-
-func scanRecordsLocked[T any](s *reportStore, collection storeCollection, recordTime func(T) time.Time, now time.Time, visit func(T)) error {
+// scanRecordsLocked visits each valid, unexpired record and its size on disk.
+func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, visit func(record T, size int)) error {
 	if !s.enabled[collection] {
 		return errCollectionDisabled
 	}
@@ -620,15 +564,12 @@ func scanRecordsLocked[T any](s *reportStore, collection storeCollection, record
 	if err != nil {
 		return err
 	}
-	offset := int64(0)
-	if info.Size() > maxStoreReadBytes {
-		offset = info.Size() - maxStoreReadBytes
-		if _, err := file.Seek(offset, io.SeekStart); err != nil {
-			return err
-		}
+	offset := max(0, info.Size()-s.limits.bytes)
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return err
 	}
 
-	reader := bufio.NewReaderSize(io.LimitReader(file, maxStoreReadBytes), maxStoreLineBytes)
+	reader := bufio.NewReaderSize(io.LimitReader(file, s.limits.bytes), maxStoreLineBytes)
 	if offset > 0 {
 		_, _, _ = readStoreLine(reader) // The bounded read may begin in the middle of a record.
 	}
@@ -640,26 +581,19 @@ func scanRecordsLocked[T any](s *reportStore, collection storeCollection, record
 		}
 		var record T
 		if !oversized && len(line) > 0 && json.Unmarshal(line, &record) == nil {
-			switch value := any(&record).(type) {
-			case *crashRecord:
-				value.EventID = s.restoreEventID(collection, value.EventID)
-			case *feedbackRecord:
-				value.EventID = s.restoreEventID(collection, value.EventID)
-			case *gameplayRecord:
-				value.EventID = s.restoreEventID(collection, value.EventID)
-			case *performanceRecord:
-				value.EventID = s.restoreEventID(collection, value.EventID)
+			header := P(&record).header()
+			if eventID, ok := s.eventDigests[collection][header.EventID]; ok {
+				header.EventID = eventID
 			}
-			recordedAt := recordTime(record)
+			recordedAt := header.ServerTime
 			if !recordedAt.IsZero() && !recordedAt.Before(cutoff) && !recordedAt.After(now.Add(storeTimePrecision)) {
-				visit(record)
+				visit(record, len(line))
 			}
 		}
 		if readErr == io.EOF {
-			break
+			return nil
 		}
 	}
-	return nil
 }
 
 func readStoreLine(reader *bufio.Reader) ([]byte, bool, error) {
@@ -682,7 +616,36 @@ func readStoreLine(reader *bufio.Reader) ([]byte, bool, error) {
 	}
 }
 
-func writeCompactedLocked[T any](s *reportStore, collection storeCollection, records []T) error {
+// rewriteRecordsLocked replaces a collection's file with the latest records
+// that fit within limits, dropping expired and malformed ones, then rebuilds
+// what the store remembers about them.
+func rewriteRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, limits storeLimits) error {
+	records, err := readRecordsLocked[T, P](s, collection, now, limits)
+	if err != nil {
+		return err
+	}
+	if err := writeRecordsLocked[T, P](s, collection, records); err != nil {
+		return err
+	}
+	s.counts[collection] = len(records)
+	s.netplayMu.Lock()
+	defer s.netplayMu.Unlock()
+	if collection == netplayCollection {
+		clear(s.netplayIDs)
+	}
+	clear(s.dedupe[collection])
+	for i := range records {
+		header := P(&records[i]).header()
+		if collection == netplayCollection {
+			s.netplayIDs[header.ID] = struct{}{}
+		} else {
+			s.dedupe[collection][header.EventID] = dedupeEntry{ID: header.ID, Time: header.ServerTime}
+		}
+	}
+	return nil
+}
+
+func writeRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, records []T) error {
 	path := s.collectionPath(collection)
 	temp, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -699,7 +662,7 @@ func writeCompactedLocked[T any](s *reportStore, collection storeCollection, rec
 	encoder := newStoreEncoder(writer)
 	digests := make(map[string]string, len(records))
 	for _, record := range records {
-		if err := encoder.Encode(s.recordForStorage(collection, record, digests)); err != nil {
+		if err := encodeRecord[T, P](s, encoder, collection, record, digests); err != nil {
 			return err
 		}
 	}
@@ -741,261 +704,65 @@ func syncParentDirectory(path string) error {
 func (s *reportStore) compactCollectionLocked(collection storeCollection, now time.Time) error {
 	switch collection {
 	case crashCollection:
-		records, err := readRecordsLocked(s, collection, func(record crashRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		return writeCompactedLocked(s, collection, records)
+		return rewriteRecordsLocked[crashRecord](s, collection, now, s.limits)
 	case feedbackCollection:
-		records, err := readRecordsLocked(s, collection, func(record feedbackRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		return writeCompactedLocked(s, collection, records)
+		return rewriteRecordsLocked[feedbackRecord](s, collection, now, s.limits)
 	case gameplayCollection:
-		records, err := readRecordsLocked(s, collection, func(record gameplayRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		return writeCompactedLocked(s, collection, records)
+		return rewriteRecordsLocked[gameplayRecord](s, collection, now, s.limits)
 	case performanceCollection:
-		records, err := readRecordsLocked(s, collection, func(record performanceRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		return writeCompactedLocked(s, collection, records)
+		return rewriteRecordsLocked[performanceRecord](s, collection, now, s.limits)
 	case netplayCollection:
-		records, err := readRecordsLocked(s, collection, func(record netplayRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		return writeCompactedLocked(s, collection, records)
+		return rewriteRecordsLocked[netplayRecord](s, collection, now, s.limits)
 	default:
 		return errors.New("unknown report collection")
 	}
 }
 
-func (s *reportStore) trimOldestLocked(collection storeCollection, now time.Time, limit int) error {
-	switch collection {
-	case crashCollection:
-		records, err := readRecordsLocked(s, collection, func(record crashRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		records = retainLatest(records, limit)
-		if err := writeCompactedLocked(s, collection, records); err != nil {
-			return err
-		}
-		clear(s.dedupe[collection])
-		for _, record := range records {
-			s.dedupe[collection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[collection] = len(records)
-		return nil
-	case feedbackCollection:
-		records, err := readRecordsLocked(s, collection, func(record feedbackRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		records = retainLatest(records, limit)
-		if err := writeCompactedLocked(s, collection, records); err != nil {
-			return err
-		}
-		clear(s.dedupe[collection])
-		for _, record := range records {
-			s.dedupe[collection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[collection] = len(records)
-		return nil
-	case gameplayCollection:
-		records, err := readRecordsLocked(s, collection, func(record gameplayRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		records = retainLatest(records, limit)
-		if err := writeCompactedLocked(s, collection, records); err != nil {
-			return err
-		}
-		clear(s.dedupe[collection])
-		for _, record := range records {
-			s.dedupe[collection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[collection] = len(records)
-		return nil
-	case performanceCollection:
-		records, err := readRecordsLocked(s, collection, func(record performanceRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		records = retainLatest(records, limit)
-		if err := writeCompactedLocked(s, collection, records); err != nil {
-			return err
-		}
-		clear(s.dedupe[collection])
-		for _, record := range records {
-			s.dedupe[collection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[collection] = len(records)
-		return nil
-	case netplayCollection:
-		records, err := readRecordsLocked(s, collection, func(record netplayRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		records = retainLatest(records, limit)
-		if err := writeCompactedLocked(s, collection, records); err != nil {
-			return err
-		}
-		s.netplayMu.Lock()
-		clear(s.netplayIDs)
-		for _, record := range records {
-			s.netplayIDs[record.ID] = struct{}{}
-		}
-		s.netplayMu.Unlock()
-		s.counts[collection] = len(records)
-		return nil
-	default:
-		return errors.New("unknown report collection")
-	}
-}
-
-func retainLatest[T any](records []T, limit int) []T {
-	if len(records) <= limit {
-		return records
-	}
-	return records[len(records)-limit:]
-}
-
+// Compact rewrites every collection without its expired and malformed records.
+// A collection that fails does not keep the others from being compacted.
 func (s *reportStore) Compact(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var failures []error
 	for _, collection := range s.collections {
 		if err := s.compactCollectionLocked(collection, now); err != nil {
-			return fmt.Errorf("compact %s collection: %w", collection, err)
+			failures = append(failures, fmt.Errorf("compact %s collection: %w", collection, err))
 		}
 	}
-	return s.rebuildDedupeLocked(now)
+	return errors.Join(failures...)
 }
 
-func (s *reportStore) rebuildDedupeLocked(now time.Time) error {
-	for _, collection := range s.collections {
-		clear(s.dedupe[collection])
-		s.counts[collection] = 0
-	}
-	s.netplayMu.Lock()
-	clear(s.netplayIDs)
-	s.netplayMu.Unlock()
-	if s.enabled[crashCollection] {
-		crashes, err := readRecordsLocked(s, crashCollection, func(record crashRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		for _, record := range crashes {
-			s.dedupe[crashCollection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[crashCollection] = len(crashes)
-	}
-	if s.enabled[feedbackCollection] {
-		feedback, err := readRecordsLocked(s, feedbackCollection, func(record feedbackRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		for _, record := range feedback {
-			s.dedupe[feedbackCollection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[feedbackCollection] = len(feedback)
-	}
-	if s.enabled[gameplayCollection] {
-		gameplay, err := readRecordsLocked(s, gameplayCollection, func(record gameplayRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		for _, record := range gameplay {
-			s.dedupe[gameplayCollection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[gameplayCollection] = len(gameplay)
-	}
-	if s.enabled[performanceCollection] {
-		performance, err := readRecordsLocked(s, performanceCollection, func(record performanceRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		for _, record := range performance {
-			s.dedupe[performanceCollection][record.EventID] = dedupeEntry{ID: record.ID, Time: record.ServerTime}
-		}
-		s.counts[performanceCollection] = len(performance)
-	}
-	if s.enabled[netplayCollection] {
-		netplay, err := readRecordsLocked(s, netplayCollection, func(record netplayRecord) time.Time { return record.ServerTime }, now)
-		if err != nil {
-			return err
-		}
-		s.counts[netplayCollection] = len(netplay)
-		s.netplayMu.Lock()
-		for _, record := range netplay {
-			s.netplayIDs[record.ID] = struct{}{}
-		}
-		s.netplayMu.Unlock()
-	}
-	return nil
+func readRecords[T any, P recordPointer[T]](s *reportStore, collection storeCollection) ([]T, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return readRecordsLocked[T, P](s, collection, s.now(), s.limits)
 }
 
 func (s *reportStore) crashes() ([]crashRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readRecordsLocked(s, crashCollection, func(record crashRecord) time.Time { return record.ServerTime }, s.now())
+	return readRecords[crashRecord](s, crashCollection)
 }
 
 func (s *reportStore) feedback() ([]feedbackRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readRecordsLocked(s, feedbackCollection, func(record feedbackRecord) time.Time { return record.ServerTime }, s.now())
+	return readRecords[feedbackRecord](s, feedbackCollection)
 }
 
 func (s *reportStore) gameplay() ([]gameplayRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readRecordsLocked(s, gameplayCollection, func(record gameplayRecord) time.Time { return record.ServerTime }, s.now())
+	return readRecords[gameplayRecord](s, gameplayCollection)
 }
 
 func (s *reportStore) performance() ([]performanceRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readRecordsLocked(s, performanceCollection, func(record performanceRecord) time.Time { return record.ServerTime }, s.now())
+	return readRecords[performanceRecord](s, performanceCollection)
 }
 
 func (s *reportStore) netplay() ([]netplayRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readRecordsLocked(s, netplayCollection, func(record netplayRecord) time.Time { return record.ServerTime }, s.now())
+	return readRecords[netplayRecord](s, netplayCollection)
 }
 
-func (s *reportStore) crashCount() (int, error) {
+// count returns how many records of a collection are retained.
+func (s *reportStore) count(collection storeCollection) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return countRecordsLocked(s, crashCollection, func(record crashRecord) time.Time { return record.ServerTime }, s.now())
-}
-
-func (s *reportStore) feedbackCount() (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return countRecordsLocked(s, feedbackCollection, func(record feedbackRecord) time.Time { return record.ServerTime }, s.now())
-}
-
-func (s *reportStore) gameplayCount() (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return countRecordsLocked(s, gameplayCollection, func(record gameplayRecord) time.Time { return record.ServerTime }, s.now())
-}
-
-func (s *reportStore) performanceCount() (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return countRecordsLocked(s, performanceCollection, func(record performanceRecord) time.Time { return record.ServerTime }, s.now())
-}
-
-func (s *reportStore) netplayCount() (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return countRecordsLocked(s, netplayCollection, func(record netplayRecord) time.Time { return record.ServerTime }, s.now())
+	count := 0
+	err := scanRecordsLocked(s, collection, s.now(), func(recordHeader, int) { count++ })
+	return count, err
 }

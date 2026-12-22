@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func adminRequest(method, target, username, password string, secure bool) *http.Request {
@@ -217,6 +218,27 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 	}
 }
 
+func TestAdminOverviewCountsEachCollection(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"id":"record","server_time":%q}`+"\n", roundedStoreTime(time.Now()).Format(time.RFC3339))
+	for i, collection := range storeCollections {
+		if err := os.WriteFile(store.collectionPath(collection), []byte(strings.Repeat(line, i+1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	recorder := httptest.NewRecorder()
+	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
+	for i, name := range []string{"Crash reports", "Feedback", "Gameplay samples", "Performance samples", "Netplay reports"} {
+		if want := fmt.Sprintf("<strong>%s</strong><br>%d<", name, i+1); !strings.Contains(recorder.Body.String(), want) {
+			t.Errorf("overview is missing %q: %d %s", want, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
 func TestAdminRendersGameplayPerformanceAndNetplayRecords(t *testing.T) {
 	store, err := newReportStore(t.TempDir())
 	if err != nil {
@@ -239,7 +261,9 @@ func TestAdminRendersGameplayPerformanceAndNetplayRecords(t *testing.T) {
 	}, "1.2.3"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.appendNetplay(netplayRecord{ID: "nr-0123456789abcdef", AppVersion: "1.2.3", Event: "match_connected"}); err != nil {
+	if err := store.appendNetplay(netplayRecord{
+		recordHeader: recordHeader{ID: "nr-0123456789abcdef", AppVersion: "1.2.3"}, Event: "match_connected",
+	}); err != nil {
 		t.Fatal(err)
 	}
 

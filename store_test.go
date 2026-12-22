@@ -154,59 +154,86 @@ func TestReportStoreSkipsMalformedTail(t *testing.T) {
 	}
 }
 
-func TestReportStoreBoundsRecordCount(t *testing.T) {
-	dir := t.TempDir()
-	store, err := newReportStore(dir)
+// A full collection drops its oldest records, whichever limit it reached: one
+// that refused new reports would stay refused until its records expire.
+func TestFullCollectionsDropTheirOldestRecords(t *testing.T) {
+	const line = 220 // A crash record from validCrashRequest is a little shorter.
+	for name, limits := range map[string]storeLimits{
+		"record count": {records: 40, bytes: 1 << 20},
+		"file size":    {records: 1 << 20, bytes: 40 * line},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, err := newReportStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.limits = limits
+			logs := captureLog(t)
+			rewrites, previous := 0, 0
+			for i := range 100 {
+				id, _, err := store.appendCrash(validCrashRequest(fmt.Sprintf("random-event-%04d", i)))
+				if err != nil {
+					t.Fatalf("report %d was refused: %v", i, err)
+				}
+				records, err := store.crashes()
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(store.collectionPath(crashCollection))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(records) > limits.records || info.Size() > limits.bytes {
+					t.Fatalf("collection grew to %d records in %d bytes, past %+v", len(records), info.Size(), limits)
+				}
+				if len(records) != previous+1 {
+					rewrites++
+				}
+				previous = len(records)
+				if records[len(records)-1].ID != id {
+					t.Fatalf("report %d was not the latest record", i)
+				}
+				for j, record := range records {
+					if want := fmt.Sprintf("random-event-%04d", i-len(records)+1+j); record.EventID != want {
+						t.Fatalf("record %d of %d = %s, want the unbroken latest run at %s", j, len(records), record.EventID, want)
+					}
+				}
+				if count, err := store.count(crashCollection); err != nil || count != len(records) || store.counts[crashCollection] != count || len(store.dedupe[crashCollection]) != count {
+					t.Fatalf("store tracks %d records and %d retries, %v, for %d on disk", store.counts[crashCollection], len(store.dedupe[crashCollection]), err, len(records))
+				}
+			}
+			if rewrites == 0 || rewrites > 25 {
+				t.Fatalf("100 reports caused %d rewrites; want the room each frees to last several", rewrites)
+			}
+			if record := logs.await(t, "Report collection reached its limit"); record.Level != "WARN" || len(logs.records) != rewrites {
+				t.Fatalf("%d rewrites logged %d messages like %+v", rewrites, len(logs.records), record)
+			}
+			if _, duplicate, err := store.appendCrash(validCrashRequest("random-event-0099")); err != nil || !duplicate {
+				t.Fatalf("retry of a retained report = %v, %v, want a duplicate", duplicate, err)
+			}
+			if _, duplicate, err := store.appendCrash(validCrashRequest("random-event-0000")); err != nil || duplicate {
+				t.Fatalf("retry of a dropped report = %v, %v, want it stored again", duplicate, err)
+			}
+		})
+	}
+}
+
+func TestCompactContinuesPastAFailedCollection(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := roundedStoreTime(time.Now())
-	file, err := os.OpenFile(store.collectionPath(crashCollection), os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
+	if err := os.WriteFile(store.collectionPath(netplayCollection), []byte("not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	encoder := json.NewEncoder(file)
-	for i := range maxStoreRecords {
-		record := crashRecord{
-			ID: fmt.Sprintf("cr-%016x", i), ServerTime: now, AppVersion: "1.0",
-			EventID: fmt.Sprintf("random-event-%06d", i), Platform: "linux", Arch: "amd64", ReasonCode: "test",
-		}
-		if err := encoder.Encode(record); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := file.Close(); err != nil {
+	if err := os.Remove(store.collectionPath(crashCollection)); err != nil {
 		t.Fatal(err)
 	}
-	store, err = newReportStore(dir)
-	if err != nil {
-		t.Fatal(err)
+	if err := store.Compact(time.Now()); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "compact crash collection") {
+		t.Fatalf("Compact() = %v, want the crash collection reported missing", err)
 	}
-	if _, _, err := store.appendCrash(validCrashRequest("random-event-newest")); err != nil {
-		t.Fatal(err)
-	}
-	records, err := store.crashes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantCount := maxStoreRecords - storeTrimBatchSize + 1
-	if len(records) != wantCount {
-		t.Fatalf("record count = %d, want batch-trimmed %d", len(records), wantCount)
-	}
-	wantFirst := fmt.Sprintf("random-event-%06d", storeTrimBatchSize)
-	if records[0].EventID != wantFirst || records[len(records)-1].EventID != "random-event-newest" {
-		t.Fatalf("record cap did not retain latest records: first=%q (want %q) last=%q", records[0].EventID, wantFirst, records[len(records)-1].EventID)
-	}
-	// A subsequent append below maxStoreRecords must not trigger another rewrite/trim.
-	if _, _, err := store.appendCrash(validCrashRequest("random-event-newest-2")); err != nil {
-		t.Fatal(err)
-	}
-	records, err = store.crashes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != wantCount+1 || records[0].EventID != wantFirst || records[len(records)-1].EventID != "random-event-newest-2" {
-		t.Fatalf("subsequent append unexpectedly trimmed: len=%d first=%q last=%q", len(records), records[0].EventID, records[len(records)-1].EventID)
+	if info, err := os.Stat(store.collectionPath(netplayCollection)); err != nil || info.Size() != 0 {
+		t.Fatalf("netplay collection was not compacted: %v, %v", info, err)
 	}
 }
 
@@ -216,8 +243,8 @@ func TestReportStoreCompactionAppliesRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(storeTimePrecision)
-	old := crashRecord{ID: "cr-0000000000000001", ServerTime: now.Add(-crashRetention - time.Hour), AppVersion: "1.0", EventID: "random-event-id-old1", Platform: "linux", Arch: "amd64", ReasonCode: "old"}
-	current := crashRecord{ID: "cr-0000000000000002", ServerTime: now, AppVersion: "1.0", EventID: "random-event-id-new1", Platform: "linux", Arch: "amd64", ReasonCode: "new"}
+	old := recordHeader{ID: "cr-0000000000000001", ServerTime: now.Add(-crashRetention - time.Hour), EventID: "random-event-id-old1"}
+	current := recordHeader{ID: "cr-0000000000000002", ServerTime: now, EventID: "random-event-id-new1"}
 	contents := strings.Join([]string{
 		`{"id":"` + old.ID + `","server_time":"` + old.ServerTime.Format(time.RFC3339) + `","app_version":"1.0","event_id":"` + old.EventID + `","platform":"linux","arch":"amd64","reason_code":"old"}`,
 		`not-json`,
@@ -291,8 +318,11 @@ func TestMaintenanceCompactionRemovesExpiredDiskRecords(t *testing.T) {
 	}
 	now := roundedStoreTime(time.Now())
 	expired := crashRecord{
-		ID: "cr-0000000000000003", ServerTime: now.Add(-crashRetention - time.Hour), AppVersion: "1.0",
-		EventID: "random-event-expired", Platform: "linux", Arch: "amd64", ReasonCode: "expired",
+		recordHeader: recordHeader{
+			ID: "cr-0000000000000003", ServerTime: now.Add(-crashRetention - time.Hour), AppVersion: "1.0",
+			EventID: "random-event-expired",
+		},
+		Platform: "linux", Arch: "amd64", ReasonCode: "expired",
 	}
 	file, err := os.OpenFile(store.collectionPath(crashCollection), os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {

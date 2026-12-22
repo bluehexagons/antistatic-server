@@ -63,10 +63,11 @@ type adminPageData struct {
 }
 
 type adminSection struct {
-	Name      string
-	ShortName string
-	Path      string
-	Count     int
+	collection storeCollection
+	Name       string
+	ShortName  string
+	Path       string
+	Count      int
 }
 
 type adminServer struct {
@@ -146,78 +147,21 @@ func latestRecords[T any](records []T) []T {
 func (admin *adminServer) pageData() adminPageData {
 	data := adminPageData{ServiceName: admin.serviceName, Available: admin.store != nil}
 	if admin.features.CrashReports {
-		data.Sections = append(data.Sections, adminSection{Name: "Crash reports", ShortName: "Crashes", Path: "/admin/crash"})
+		data.Sections = append(data.Sections, adminSection{collection: crashCollection, Name: "Crash reports", ShortName: "Crashes", Path: "/admin/crash"})
 	}
 	if admin.features.FeedbackReports {
-		data.Sections = append(data.Sections, adminSection{Name: "Feedback", ShortName: "Feedback", Path: "/admin/feedback"})
+		data.Sections = append(data.Sections, adminSection{collection: feedbackCollection, Name: "Feedback", ShortName: "Feedback", Path: "/admin/feedback"})
 	}
 	if admin.features.GameplayMetrics {
-		data.Sections = append(data.Sections, adminSection{Name: "Gameplay samples", ShortName: "Gameplay", Path: "/admin/gameplay"})
+		data.Sections = append(data.Sections, adminSection{collection: gameplayCollection, Name: "Gameplay samples", ShortName: "Gameplay", Path: "/admin/gameplay"})
 	}
 	if admin.features.PerformanceMetrics {
-		data.Sections = append(data.Sections, adminSection{Name: "Performance samples", ShortName: "Performance", Path: "/admin/performance"})
+		data.Sections = append(data.Sections, adminSection{collection: performanceCollection, Name: "Performance samples", ShortName: "Performance", Path: "/admin/performance"})
 	}
 	if admin.features.MatchmakingReports {
-		data.Sections = append(data.Sections, adminSection{Name: "Netplay reports", ShortName: "Netplay", Path: "/admin/netplay"})
+		data.Sections = append(data.Sections, adminSection{collection: netplayCollection, Name: "Netplay reports", ShortName: "Netplay", Path: "/admin/netplay"})
 	}
 	return data
-}
-
-func setAdminSectionCounts(data *adminPageData) {
-	for index := range data.Sections {
-		switch data.Sections[index].Path {
-		case "/admin/crash":
-			data.Sections[index].Count = data.CrashCount
-		case "/admin/feedback":
-			data.Sections[index].Count = data.FeedbackCount
-		case "/admin/gameplay":
-			data.Sections[index].Count = data.GameplayCount
-		case "/admin/performance":
-			data.Sections[index].Count = data.PerformanceCount
-		case "/admin/netplay":
-			data.Sections[index].Count = data.NetplayCount
-		}
-	}
-}
-
-func (admin *adminServer) overviewData() (adminPageData, error) {
-	data := admin.pageData()
-	if admin.store == nil {
-		return data, nil
-	}
-	var err error
-	if admin.features.CrashReports {
-		data.CrashCount, err = admin.store.crashCount()
-		if err != nil {
-			return data, err
-		}
-	}
-	if admin.features.FeedbackReports {
-		data.FeedbackCount, err = admin.store.feedbackCount()
-		if err != nil {
-			return data, err
-		}
-	}
-	if admin.features.GameplayMetrics {
-		data.GameplayCount, err = admin.store.gameplayCount()
-		if err != nil {
-			return data, err
-		}
-	}
-	if admin.features.PerformanceMetrics {
-		data.PerformanceCount, err = admin.store.performanceCount()
-		if err != nil {
-			return data, err
-		}
-	}
-	if admin.features.MatchmakingReports {
-		data.NetplayCount, err = admin.store.netplayCount()
-		if err != nil {
-			return data, err
-		}
-	}
-	setAdminSectionCounts(&data)
-	return data, nil
 }
 
 func executeAdminTemplate(w http.ResponseWriter, tmpl *template.Template, data any) {
@@ -232,10 +176,16 @@ func (admin *adminServer) overview(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := admin.overviewData()
-	if err != nil {
-		adminReadError(w)
-		return
+	data := admin.pageData()
+	if admin.store != nil {
+		for i := range data.Sections {
+			count, err := admin.store.count(data.Sections[i].collection)
+			if err != nil {
+				adminReadError(w)
+				return
+			}
+			data.Sections[i].Count = count
+		}
 	}
 	executeAdminTemplate(w, adminOverviewTemplate, data)
 }
