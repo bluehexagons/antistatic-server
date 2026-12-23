@@ -1,4 +1,4 @@
-FROM golang:1.27.5-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.25 AS builder
 
 WORKDIR /app
 
@@ -9,7 +9,7 @@ COPY . .
 ARG BUILD_VERSION
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.buildVersion=${BUILD_VERSION}" -o antistatic-server .
 
-FROM alpine:3.24.4
+FROM alpine:3.25.1
 
 # The Alpine base includes ca-certificates-bundle for outbound HTTPS.
 RUN test -s /etc/ssl/certs/ca-certificates.crt

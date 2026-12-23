@@ -1,11 +1,14 @@
-.git
-.github
-*.md
-.env
-cert.crt
-cert.key
-local-artifacts
-node_modules
-*.tgz
-
-antistatic-server
+# Only send build inputs. Local reports, certificates and environment files
+# must stay out of both the build context and the builder's layer cache.
+*
+!go.mod
+!go.sum
+!*.go
+*_test.go
+!LICENSE
+!THIRD_PARTY_NOTICES.txt
+!admin/*.gohtml
+!admin/style.css
+!public/antistatic.html
+!public/antistatic.css
+!public/antistatic.png

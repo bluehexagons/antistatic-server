@@ -28,7 +28,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
           cache: npm
 
       - name: Update npm
@@ -101,9 +101,10 @@ jobs:
           path: artifacts
 
       - name: Create release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@20c2566187adce5203f00f6cb75b30519b75368d # v3.1.0
         with:
           files: artifacts/*/*
+          fail_on_unmatched_files: true
           draft: false
           prerelease: false
           generate_release_notes: true
