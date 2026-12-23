@@ -1,0 +1,13 @@
+{{define "title"}}Server log{{end}}
+{{define "content"}}
+  <p>The latest {{count .Limit}} routine messages, and as many warnings and errors, since {{template "exact-time" .StartTime}} UTC. The process writes the complete log to its standard output.</p>
+  <nav class="choices" aria-label="Level">
+    <a href="?level=all"{{if eq .Level "all"}} aria-current="true"{{end}}>All messages</a>
+    <a href="?level=problems"{{if eq .Level "problems"}} aria-current="true"{{end}}>Warnings and errors</a>
+  </nav>
+  {{if .Entries}}
+    {{template "entries" .Entries}}
+  {{else}}
+    <p class="status">Nothing logged.</p>
+  {{end}}
+{{end}}

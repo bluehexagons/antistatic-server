@@ -209,11 +209,17 @@ func TestAdminCategoryReadsAndStorageErrors(t *testing.T) {
 			t.Fatalf("category-local read %s status = %d: %s", target, recorder.Code, recorder.Body.String())
 		}
 	}
-	for _, target := range []string{"/admin/", "/admin/feedback"} {
+	// The overview still shows the server's state and the other collections.
+	for target, want := range map[string]struct {
+		status int
+		text   string
+	}{
+		"/admin/":         {http.StatusOK, "Feedback</strong><span>Unreadable<"},
+		"/admin/feedback": {http.StatusServiceUnavailable, "storage unavailable"},
+	} {
 		logs := captureLog(t)
-		recorder := httptest.NewRecorder()
-		admin.ServeHTTP(recorder, adminRequest(http.MethodGet, target, "operator", "password", true))
-		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "storage unavailable") {
+		recorder := adminPage(admin, target)
+		if recorder.Code != want.status || !strings.Contains(recorder.Body.String(), want.text) {
 			t.Fatalf("storage error %s response = %d: %s", target, recorder.Code, recorder.Body.String())
 		}
 		if len(logs.records) != 1 || logs.records[0].Level != "ERROR" || !strings.Contains(logs.records[0].Error, "feedback.jsonl") {

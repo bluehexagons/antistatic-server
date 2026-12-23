@@ -60,7 +60,7 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%d ms", d/time.Millisecond)
 	case d < 10*time.Second:
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", math.Floor(d.Seconds()*10)/10), ".0") + " s"
-	case d < time.Minute:
+	case d < 2*time.Minute:
 		return fmt.Sprintf("%d s", d/time.Second)
 	case d < time.Hour:
 		return pair(time.Minute, "min", time.Second, "s")

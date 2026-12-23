@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"log/slog"
 	"net"
@@ -160,7 +161,8 @@ func writeHTML(w http.ResponseWriter, page *template.Template, data any) {
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	history := &logHistory{}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(io.MultiWriter(history, os.Stdout), nil)))
 
 	flag.StringVar(&host, "host", host, "HTTP host to listen on")
 	flag.StringVar(&tlsHost, "tlshost", tlsHost, "TLS host to listen on")
@@ -214,6 +216,7 @@ func main() {
 		slog.Error("Invalid application configuration", "error", err)
 		os.Exit(2)
 	}
+	config.Log = history
 	lobby := newLobbyHandler(gameConfig)
 	applicationHandler, err := newApplicationHandler(config, lobby)
 	if err != nil {

@@ -29,7 +29,6 @@ func adminTemplate(files ...string) *template.Template {
 }
 
 var (
-	adminOverviewTemplate       = adminTemplate("admin/overview.gohtml")
 	adminCrashTemplate          = adminTemplate("admin/list.gohtml", "admin/crash.gohtml")
 	adminCrashDetailTemplate    = adminTemplate("admin/crash_detail.gohtml")
 	adminFeedbackTemplate       = adminTemplate("admin/list.gohtml", "admin/feedback.gohtml")
@@ -55,6 +54,7 @@ type adminSection struct {
 	Name       string
 	ShortName  string
 	Count      int
+	Unreadable bool
 }
 
 // Related reports are client-supplied. Only link IDs with enabled detail views.
@@ -74,6 +74,7 @@ func (data adminPageData) RelatedPath(id string) string {
 type adminServer struct {
 	lobby        *lobbyHandler
 	store        *reportStore
+	log          *logHistory
 	serviceName  string
 	pages        []adminSection
 	sections     []adminSection
@@ -84,13 +85,14 @@ type adminServer struct {
 
 func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler {
 	admin := &adminServer{
-		lobby: lobby, store: config.Store, serviceName: config.Game.Service.Name, mux: http.NewServeMux(),
+		lobby: lobby, store: config.Store, log: config.Log, serviceName: config.Game.Service.Name, mux: http.NewServeMux(),
 		usernameHash: sha256.Sum256([]byte(config.AdminUsername)), passwordHash: sha256.Sum256([]byte(config.AdminPassword)),
 	}
 	admin.registerPage("/admin/", "Overview", "Overview", admin.overview)
 	admin.registerPage("/admin/traffic", "Traffic", "Traffic", admin.traffic)
 	admin.registerPage("/admin/missing", "Missing URLs", "404s", admin.missing)
 	admin.registerPage("/admin/matchmaking", "Matchmaking", "Matchmaking", admin.matchmaking)
+	admin.registerPage("/admin/log", "Server log", "Log", admin.serverLog)
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	features := config.Game.Features
 	if features.CrashReports {
@@ -164,21 +166,6 @@ func (admin *adminServer) registerPage(path, name, shortName string, serve func(
 	admin.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, admin.pageData(page, 0))
 	})
-}
-
-func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, data adminPageData) {
-	if admin.store != nil {
-		data.Sections = slices.Clone(admin.sections)
-		for i := range data.Sections {
-			count, err := admin.store.count(data.Sections[i].collection)
-			if err != nil {
-				adminReadError(w, err)
-				return
-			}
-			data.Sections[i].Count = count
-		}
-	}
-	writeHTML(w, adminOverviewTemplate, data)
 }
 
 func (admin *adminServer) style(w http.ResponseWriter, _ *http.Request) {

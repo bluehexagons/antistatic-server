@@ -147,6 +147,7 @@ To keep memory and CPU bounded under abusive traffic, the server enforces fixed 
 | Retained records per collection           | 10,000    |
 | Missing URLs listed for the operator      | 500       |
 | Error causes listed for the operator      | 200       |
+| Log messages kept for the operator        | 500       |
 
 Each client may send 120 requests at once, refilling at 60 per minute, and 120
 STUN requests, refilling at 300 per minute. Report endpoints have an additional
@@ -179,7 +180,7 @@ report for being full.
 
 If exactly one admin credential is set, startup fails. If both are unset, admin
 routes are not registered and return 404. Admin pages can still be enabled when
-the data directory is unset; they show storage as unavailable.
+the data directory is unset; report collections then show storage as unavailable.
 
 Security disclosure is opt-in deployment configuration. With both security
 variables unset, `/security.txt` and `/.well-known/security.txt` return 404.
@@ -485,6 +486,10 @@ logged or shared. Coordination responses use `Cache-Control: no-store`.
 These pages work without `ANTISTATIC_DATA_DIR`. Their data is in memory, so it
 starts over with the process, and every time is in UTC.
 
+- **Overview** starts with the current searches, lobbies, match and error rates
+  and the latest warnings and errors. It also has the size of each report
+  collection, how much of the [in-memory limits](#operational-limits) is in use
+  and the totals that `/health` counts.
 - **Traffic** shows requests, the error rate and 4xx and 5xx responses over the
   last hour, 24 hours or 14 days. Since startup, it also lists errors by cause
   with their messages, and the response times and error rate of each route.
@@ -500,6 +505,8 @@ starts over with the process, and every time is in UTC.
   first. It leaves out query strings and shows lobby keys and ticket IDs as
   `{key}` and `{ticket}`. When the list is full, a new URL replaces the one that
   has gone longest without a request.
+- **Log** has the latest 250 routine messages and the latest 250 warnings and
+  errors from the [server log](#logging), including stack traces.
 
 None of this includes client addresses or user agents. Requests to the separate
 port 80 listener that `-autocert` opens with `-nohttp` are not counted.

@@ -35,6 +35,7 @@ The main source-level customization points are:
 | `antistatic_public.go`             | Landing-page assets, game homepage/store links, and icon under `public/antistatic.*`                     |
 | `admin.go`, `admin/`               | Generic report navigation plus crash, feedback, performance, and outcome presentation                    |
 | `admin_*.go`, `traffic.go`         | Generic server pages in the admin UI and the traffic statistics behind them                              |
+| `log_history.go`                   | The part of the server log that the admin UI shows                                                       |
 | `store.go`                         | Persisted record shapes, retention, deduplication, and collection registration                           |
 
 Keep generic lifecycle and transport behavior in `lobby.go`, `matchmaking.go`,

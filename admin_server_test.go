@@ -75,7 +75,7 @@ func TestAdminFormats(t *testing.T) {
 	}
 	for d, want := range map[time.Duration]string{
 		0: "0 s", 200 * time.Microsecond: "<1 ms", 12 * time.Millisecond: "12 ms", time.Second: "1 s", 2590 * time.Millisecond: "2.5 s",
-		59 * time.Second: "59 s", 90 * time.Second: "1 min 30 s", 2 * time.Hour: "2 h", 27*time.Hour + 5*time.Minute: "27 h 5 min", 75 * time.Hour: "3 days 3 h",
+		90 * time.Second: "90 s", 150 * time.Second: "2 min 30 s", 2 * time.Hour: "2 h", 27*time.Hour + 5*time.Minute: "27 h 5 min", 75 * time.Hour: "3 days 3 h",
 	} {
 		if got := formatDuration(d); got != want {
 			t.Errorf("duration %v = %q, want %q", d, got, want)

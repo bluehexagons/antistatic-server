@@ -128,7 +128,8 @@ main > h3 {
   margin: 2rem 0 0.75rem;
 }
 
-main > h2 + .table {
+main > h2 + .table,
+main > .choices + .table {
   margin-top: 0.75rem;
 }
 
@@ -172,6 +173,10 @@ ol {
 .card strong {
   font-size: 0.9375rem;
   text-decoration: underline;
+}
+
+p + .cards {
+  margin-top: 1rem;
 }
 
 .figures {
@@ -292,6 +297,23 @@ g:hover .target {
   white-space: nowrap;
 }
 
+.track {
+  fill: var(--highlight);
+}
+
+.fields {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.fields li {
+  display: inline-block;
+  margin-right: 1rem;
+}
+
 .span {
   grid-column: 2;
   display: flex;
@@ -300,6 +322,10 @@ g:hover .target {
 
 details {
   margin: 0.75rem 0;
+}
+
+td details {
+  margin: 0;
 }
 
 summary {

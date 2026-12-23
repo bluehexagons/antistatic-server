@@ -221,14 +221,15 @@ func (t *httpTraffic) middleware(next http.Handler) http.Handler {
 			if !returned {
 				observed.status, observed.message = http.StatusInternalServerError, []byte("Handler panicked")
 			}
-			t.record(r, observed, started, time.Since(started))
+			finished := time.Now()
+			t.record(r, observed, finished, finished.Sub(started))
 		}()
 		next.ServeHTTP(observed, r)
 		returned = true
 	})
 }
 
-func (t *httpTraffic) record(r *http.Request, response *observedResponse, started time.Time, took time.Duration) {
+func (t *httpTraffic) record(r *http.Request, response *observedResponse, finished time.Time, took time.Duration) {
 	status, route, method := response.status, response.route, knownMethod(r.Method)
 	if status == 0 {
 		status = http.StatusOK
@@ -258,18 +259,18 @@ func (t *httpTraffic) record(r *http.Request, response *observedResponse, starte
 	// Monitors check health several times a minute, which would hide the error
 	// rate of everything else on a quiet server.
 	if status >= 400 || (route != "/health" && route != "/health.html") {
-		countTraffic(t.minutes[:], time.Minute, started, status)
-		countTraffic(t.hours[:], time.Hour, started, status)
+		countTraffic(t.minutes[:], time.Minute, finished, status)
+		countTraffic(t.hours[:], time.Hour, finished, status)
 	}
 	if status >= 400 {
-		t.causes.add(errorCause{status, method, route, errorMessage(response.message)}, maxErrorCauses, started)
+		t.causes.add(errorCause{status, method, route, errorMessage(response.message)}, maxErrorCauses, finished)
 	}
 	if status == http.StatusNotFound {
 		url := route
 		if !strings.Contains(route, "{") {
 			url = missingPath(r)
 		}
-		t.missing.add(missingURL{method, url}, maxMissingURLs, started)
+		t.missing.add(missingURL{method, url}, maxMissingURLs, finished)
 	}
 }
 

@@ -16,6 +16,7 @@ type applicationConfig struct {
 	Game          Config
 	Security      securityTextConfig
 	Accounts      *accountAPI
+	Log           *logHistory
 }
 
 type application struct {

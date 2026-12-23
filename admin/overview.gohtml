@@ -1,15 +1,76 @@
 {{define "title"}}Overview{{end}}
 {{define "content"}}
+  <p>Version {{.Health.Version}} · Running for {{duration .Uptime}}, since {{template "exact-time" .StartTime}} UTC</p>
+  <div class="cards figures">
+    <a class="card" href="/admin/matchmaking"><strong>Searching now</strong><span>{{count .Searching}}</span></a>
+    <div class="card"><strong>Players in lobbies</strong><span>{{count .LobbyPlayers}}</span></div>
+    <a class="card" href="/admin/matchmaking"><strong>Matches, last 24 hours</strong><span>{{count .Day.Matches}}</span></a>
+    <a class="card" href="/admin/matchmaking"><strong>90% matched within</strong><span>{{.MatchedP90}}</span></a>
+    <a class="card" href="/admin/traffic?window=1h"><strong>Requests, last hour</strong><span>{{count .Hour.Requests}}</span></a>
+    <a class="card" href="/admin/traffic?window=1h"><strong>Error rate, last hour</strong><span>{{percent .Hour.Errors .Hour.Requests}}</span></a>
+  </div>
+
+  <h2>Recent warnings and errors</h2>
+  {{if .Problems}}
+    {{template "entries" .Problems}}
+    <p><a href="/admin/log?level=problems">See all warnings and errors</a></p>
+  {{else}}
+    <p class="status">None since the server started.</p>
+  {{end}}
+
+  <h2>Reports</h2>
   {{if not .Available}}
     {{template "no-storage"}}
   {{else if .Sections}}
-    <p>Retained records by collection. Times are rounded down to 15-minute intervals in UTC.</p>
+    <p>Retained records by collection.</p>
     <div class="cards">
       {{range .Sections}}
-        <a class="card" href="{{.Path}}"><strong>{{.Name}}</strong><span>{{.Count}}</span></a>
+        <a class="card" href="{{.Path}}"><strong>{{.Name}}</strong><span>{{if .Unreadable}}Unreadable{{else}}{{.Count}}{{end}}</span></a>
       {{end}}
     </div>
   {{else}}
     <p class="status">No report collections are enabled in this game profile.</p>
   {{end}}
+
+  <h2>Capacity</h2>
+  <div class="table" role="region" aria-label="Capacity" tabindex="0">
+    <table>
+      <thead><tr>
+        <th scope="col">Held in memory</th>
+        <th scope="col" class="number">In use</th>
+        <th scope="col" class="number">Limit</th>
+        <th scope="col" class="wide">Share</th>
+      </tr></thead>
+      <tbody>
+        {{range .Capacity}}
+          <tr>
+            <td>{{.Name}}</td>
+            <td class="number">{{count .Used}}</td>
+            <td class="number">{{count .Limit}}</td>
+            <td><svg class="bar" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="requests" width="{{.Share}}%" height="100%"/></svg></td>
+          </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Totals since the server started</h2>
+  <div class="table" role="region" aria-label="Totals" tabindex="0">
+    <table>
+      <tbody>
+        {{with .Health}}
+          <tr><td>Lobbies created</td><td class="number">{{count .LobbiesCreated}}</td></tr>
+          <tr><td>Searches started</td><td class="number">{{count .QueueAttemptCount}}</td></tr>
+          <tr><td>Matches made</td><td class="number">{{count .SuccessfulMatches}}</td></tr>
+          <tr><td>Connections reported as successful</td><td class="number">{{count .MatchSuccessCount}}</td></tr>
+          <tr><td>Connections reported as failed</td><td class="number">{{count .MatchFailureCount}}</td></tr>
+          <tr><td>Tickets canceled, including after a match</td><td class="number">{{count .QueueCancelCount}}</td></tr>
+          <tr><td>Searches that expired</td><td class="number">{{count .QueueExpireCount}}</td></tr>
+          <tr><td>HTTP errors counted by <code>/health</code></td><td class="number">{{count .HTTPErrorCount}}</td></tr>
+          <tr><td>Game and server errors counted by <code>/health</code></td><td class="number">{{count .GameErrorCount}}</td></tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  <p>Account-backed quick play is {{if .Health.AccountMatchmakingQueue}}configured{{else}}not configured{{end}}. The public <a href="/health">/health</a> response has the same totals.</p>
 {{end}}
