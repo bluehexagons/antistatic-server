@@ -53,8 +53,9 @@ type adminChoice struct {
 	Label   string
 	Value   string
 	Options []adminOption
-	name    string
-	query   *adminQuery
+
+	name, fallback string
+	query          *adminQuery
 }
 
 type adminOption struct {
@@ -62,11 +63,14 @@ type adminOption struct {
 }
 
 func (c adminChoice) Link(value string) string {
+	if value == c.fallback {
+		value = ""
+	}
 	return c.query.With(c.name, value)
 }
 
 func (q *adminQuery) choose(name, label, fallback string, options ...adminOption) adminChoice {
-	choice := adminChoice{Label: label, Value: fallback, Options: options, name: name, query: q}
+	choice := adminChoice{Label: label, Value: fallback, Options: options, name: name, fallback: fallback, query: q}
 	value, given := q.value(name)
 	if !given {
 		return choice
@@ -107,11 +111,11 @@ func (q *adminQuery) page() int {
 }
 
 // refused answers a request that has a parameter without a usable value.
-func (q *adminQuery) refused(w http.ResponseWriter) bool {
-	if q.invalid == "" {
+func (page adminPageData) refused(w http.ResponseWriter) bool {
+	if page.Query.invalid == "" {
 		return false
 	}
-	http.Error(w, "Invalid "+q.invalid, http.StatusBadRequest)
+	page.fail(w, http.StatusBadRequest, "Invalid "+page.Query.invalid)
 	return true
 }
 
@@ -187,10 +191,11 @@ func (r adminRows[T]) Next() int     { return r.Page + 1 }
 // request itself and returns false if there is nothing to show. A list shrinks
 // when records expire or the server restarts, so a page that no longer exists
 // leads to the last one.
-func listPage[T any](w http.ResponseWriter, r *http.Request, query *adminQuery, rows []T, text func(T) []string) (adminRows[T], bool) {
+func listPage[T any](w http.ResponseWriter, r *http.Request, data adminPageData, rows []T, text func(T) []string) (adminRows[T], bool) {
+	query := data.Query
 	query.readFilter()
 	page := query.page()
-	if query.refused(w) {
+	if data.refused(w) {
 		return adminRows[T]{}, false
 	}
 	rows = filterRows(rows, query.Filter, text)

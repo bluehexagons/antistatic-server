@@ -10,9 +10,10 @@ import (
 )
 
 var adminTemplateFuncs = template.FuncMap{
-	"count":    formatCount,
-	"duration": formatDuration,
-	"percent":  formatPercent,
+	"count":      formatCount,
+	"duration":   formatDuration,
+	"percent":    formatPercent,
+	"stylesheet": func() string { return "/admin/style.css?v=" + adminStyleVersion },
 }
 
 // formatCount groups digits so that long numbers can be read.

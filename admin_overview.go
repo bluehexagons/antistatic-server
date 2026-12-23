@@ -140,7 +140,7 @@ func (admin *adminServer) health(w http.ResponseWriter, _ *http.Request, page ad
 
 func (admin *adminServer) serverLog(w http.ResponseWriter, r *http.Request, page adminPageData) {
 	level := page.Query.choose("level", "Level", "all", adminOption{"all", "All"}, adminOption{"problems", "Warnings and errors"})
-	list, ok := listPage(w, r, page.Query, admin.log.latest(level.Value == "problems"), func(entry logEntry) []string {
+	list, ok := listPage(w, r, page, admin.log.latest(level.Value == "problems"), func(entry logEntry) []string {
 		text := []string{entry.Level.String(), entry.Message}
 		for _, detail := range entry.Details {
 			text = append(text, detail.Name+" "+detail.Value)

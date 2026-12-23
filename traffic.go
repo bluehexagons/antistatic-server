@@ -173,6 +173,7 @@ type observedResponse struct {
 	route   string
 	status  int
 	message []byte
+	named   bool // The message is set, whatever the response says.
 }
 
 func (w *observedResponse) Unwrap() http.ResponseWriter {
@@ -190,8 +191,8 @@ func (w *observedResponse) Write(body []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	// Every error this server sends is a short text of its own.
-	if room := maxErrorMessageLength - len(w.message); w.status >= 400 && room > 0 {
+	// An error without a name is a short text of its own.
+	if room := maxErrorMessageLength - len(w.message); w.status >= 400 && !w.named && room > 0 {
 		w.message = append(w.message, body[:min(room, len(body))]...)
 	}
 	return w.ResponseWriter.Write(body)
@@ -209,6 +210,14 @@ const (
 func nameRoute(w http.ResponseWriter, route string) {
 	if observed, ok := w.(*observedResponse); ok {
 		observed.route = route
+	}
+}
+
+// nameError sets the message of an error that is answered with a whole page.
+// Like a route, it must come from a fixed set.
+func nameError(w http.ResponseWriter, message string) {
+	if observed, ok := w.(*observedResponse); ok {
+		observed.message, observed.named = []byte(message), true
 	}
 }
 
@@ -256,9 +265,11 @@ func (t *httpTraffic) record(r *http.Request, response *observedResponse, finish
 	stats.slowest = max(stats.slowest, took)
 	stats.times[boundIndex(responseTimeBounds[:], took)]++
 
-	// Monitors check health several times a minute, which would hide the error
-	// rate of everything else on a quiet server.
-	if status >= 400 || (route != "/health" && route != "/health.html") {
+	// Monitors check health several times a minute, and operators look at these
+	// very numbers. Both would hide the error rate of everything else on a quiet
+	// server.
+	watching := route == "/health" || route == "/health.html" || strings.HasPrefix(route, "/admin")
+	if status >= 400 || !watching {
 		countTraffic(t.minutes[:], time.Minute, finished, status)
 		countTraffic(t.hours[:], time.Hour, finished, status)
 	}

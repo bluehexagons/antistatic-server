@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -502,7 +503,7 @@ func TestAdminLinksKeepOtherChoices(t *testing.T) {
 	for _, want := range []string{
 		`href="/admin/missing?page=2&amp;q=missing&amp;sort=recent">Refresh`,
 		`href="/admin/missing?page=1&amp;q=missing&amp;sort=recent"`,
-		`href="/admin/missing?q=missing&amp;sort=count"`,
+		`href="/admin/missing?q=missing">Most requested`,
 		`href="/admin/missing?sort=recent">Clear the filter`,
 		`<input type="hidden" name="sort" value="recent">`,
 		`value="missing"`,
@@ -514,5 +515,68 @@ func TestAdminLinksKeepOtherChoices(t *testing.T) {
 	}
 	if strings.Contains(body, `rel="next"`) || strings.Contains(body, `name="page"`) {
 		t.Error("the last page leads further, or a new filter keeps the page number")
+	}
+}
+
+func TestAdminErrorsKeepTheNavigation(t *testing.T) {
+	handler, lobby := newTestService(t)
+	for target, want := range map[string]struct {
+		status        int
+		message, link string
+	}{
+		"/admin/unknown":             {http.StatusNotFound, "Page not found", `href="/admin/">Open the overview`},
+		"/admin/crash/cr-expired":    {http.StatusNotFound, "Report not found", `href="/admin/crash">See the retained ones`},
+		"/admin/errors?status=<b>":   {http.StatusBadRequest, "Invalid status", `href="/admin/errors">Open Errors from the start`},
+		"/admin/crash?page=0":        {http.StatusBadRequest, "Invalid page number", `href="/admin/crash">Open Crash reports from the start`},
+		"/admin/traffic?refresh=0.1": {http.StatusBadRequest, "Invalid refresh", `href="/admin/traffic">Open Requests from the start`},
+	} {
+		page := adminPage(handler, strings.NewReplacer("<", "%3C", ">", "%3E").Replace(target))
+		body := page.Body.String()
+		if page.Code != want.status || !strings.Contains(body, "<h1>"+want.message+"</h1>") || !strings.Contains(body, want.link) ||
+			!strings.Contains(body, `<nav id="menu"`) || page.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s = %d: %s", target, page.Code, body)
+		}
+		// The traffic statistics have the message, not the start of the page.
+		if cause := lobby.Metrics.traffic.snapshot(time.Now()).Causes[0].Key; cause.Status != want.status || cause.Message != want.message {
+			t.Errorf("%s was counted as %+v", target, cause)
+		}
+	}
+	// Only the errors count towards the rates.
+	adminPage(handler, "/admin/")
+	hours := lobby.Metrics.traffic.snapshot(time.Now()).Hours
+	if hour := hours[len(hours)-1]; hour.Requests != 5 || hour.ClientErrors != 5 {
+		t.Errorf("traffic this hour = %+v, want only the 5 errors", hour)
+	}
+}
+
+func TestAdminStylesheetIsCachedByVersion(t *testing.T) {
+	admin := newTestAdmin(nil, DefaultConfig().Features)
+	link := regexp.MustCompile(`href="(/admin/style\.css\?v=[0-9a-f]{16})"`).FindStringSubmatch(adminPage(admin, "/admin/").Body.String())
+	if link == nil {
+		t.Fatal("the page does not link to a version of the stylesheet")
+	}
+	for target, want := range map[string]string{
+		link[1]:                 "private, max-age=31536000, immutable",
+		"/admin/style.css":      "no-store",
+		"/admin/style.css?v=":   "no-store",
+		"/admin/style.css?v=01": "no-store",
+	} {
+		page := adminPage(admin, target)
+		if got := page.Header().Get("Cache-Control"); page.Code != http.StatusOK || got != want {
+			t.Errorf("%s = %d with cache policy %q, want %q", target, page.Code, got, want)
+		}
+	}
+}
+
+func TestAdminRefreshesOnRequest(t *testing.T) {
+	admin := newTestAdmin(nil, DefaultConfig().Features)
+	const refresh = `<meta http-equiv="refresh" content="30">`
+	if body := adminPage(admin, "/admin/errors?status=5xx").Body.String(); strings.Contains(body, refresh) ||
+		!strings.Contains(body, `href="/admin/errors?refresh=30&amp;status=5xx"`) {
+		t.Errorf("page refreshes unasked, or does not offer to: %s", body)
+	}
+	if body := adminPage(admin, "/admin/errors?status=5xx&refresh=30").Body.String(); !strings.Contains(body, refresh) ||
+		!strings.Contains(body, `<input type="hidden" name="refresh" value="30">`) || !strings.Contains(body, "Stop updating") {
+		t.Errorf("page does not refresh, or does not offer to stop: %s", body)
 	}
 }

@@ -89,7 +89,7 @@ var (
 func (admin *adminServer) traffic(w http.ResponseWriter, _ *http.Request, page adminPageData) {
 	window, windows := chooseWindow(page.Query, adminWindows)
 	view := chooseView(page.Query)
-	if page.Query.refused(w) {
+	if page.refused(w) {
 		return
 	}
 	buckets, total := window.buckets(admin.lobby.Metrics.traffic.snapshot(page.Now))
@@ -115,7 +115,7 @@ func (admin *adminServer) errors(w http.ResponseWriter, r *http.Request, page ad
 	causes := slices.DeleteFunc(snapshot.Causes, func(cause tallyEntry[errorCause]) bool {
 		return status.Value != "all" && (status.Value == "5xx") != (cause.Key.Status >= 500)
 	})
-	list, ok := listPage(w, r, page.Query, causes, func(cause tallyEntry[errorCause]) []string {
+	list, ok := listPage(w, r, page, causes, func(cause tallyEntry[errorCause]) []string {
 		return []string{strconv.Itoa(cause.Key.Status), cause.Key.Message, cause.Key.Method + " " + cause.Key.Route}
 	})
 	if !ok {
@@ -143,7 +143,7 @@ func (admin *adminServer) missing(w http.ResponseWriter, r *http.Request, page a
 	if order.Value == "count" {
 		missing = mostRequested(missing)
 	}
-	list, ok := listPage(w, r, page.Query, missing, func(entry tallyEntry[missingURL]) []string {
+	list, ok := listPage(w, r, page, missing, func(entry tallyEntry[missingURL]) []string {
 		return []string{entry.Key.Method, entry.Key.URL}
 	})
 	if !ok {
@@ -175,7 +175,7 @@ func (admin *adminServer) routes(w http.ResponseWriter, r *http.Request, page ad
 	if order.Value == "errors" {
 		slices.SortStableFunc(routes, func(a, b adminRoute) int { return int(b.Errors() - a.Errors()) })
 	}
-	list, ok := listPage(w, r, page.Query, routes, func(route adminRoute) []string {
+	list, ok := listPage(w, r, page, routes, func(route adminRoute) []string {
 		return []string{route.Method + " " + route.Route}
 	})
 	if !ok {

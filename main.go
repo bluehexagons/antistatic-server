@@ -149,6 +149,10 @@ func serveHealthHTML(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request
 // because of a bug, which is logged. Sending fails when the client leaves, with
 // an error that names its address, which must not be.
 func writeHTML(w http.ResponseWriter, page *template.Template, data any) {
+	writeHTMLStatus(w, http.StatusOK, page, data)
+}
+
+func writeHTMLStatus(w http.ResponseWriter, status int, page *template.Template, data any) {
 	var body bytes.Buffer
 	if err := page.Execute(&body, data); err != nil {
 		slog.Error("Page rendering failed", "error", err)
@@ -157,6 +161,7 @@ func writeHTML(w http.ResponseWriter, page *template.Template, data any) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	w.WriteHeader(status)
 	_, _ = w.Write(body.Bytes())
 }
 

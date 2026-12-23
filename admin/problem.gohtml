@@ -1,0 +1,12 @@
+{{define "title"}}{{.Message}}{{end}}
+{{define "content"}}
+  <p class="empty">
+    {{if .Back}}
+      Reports are removed when they expire or their collection is full. <a href="{{.Back}}">See the retained ones</a>
+    {{else if .Section.Path}}
+      <a href="{{.Section.Path}}">Open {{.Section.Name}} from the start</a>
+    {{else}}
+      <a href="/admin/">Open the overview</a>
+    {{end}}
+  </p>
+{{end}}

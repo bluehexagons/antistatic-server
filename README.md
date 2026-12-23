@@ -499,8 +499,8 @@ starts over with the process, and every time is in UTC.
 - **Log** has the latest 250 routine messages and the latest 250 warnings and
   errors from the [server log](#logging), including stack traces.
 - **Requests** charts requests, the error rate and 4xx and 5xx responses over the
-  last hour, 24 hours or 14 days. Successful health checks are left out, because
-  frequent monitoring would hide errors.
+  last hour, 24 hours or 14 days. Successful health checks and admin pages are
+  left out, because watching the server would hide its errors.
 - **Errors** lists the causes of error responses since startup with their
   messages.
 - **Missing URLs** lists what was answered with 404, by count or latest first. It
@@ -508,7 +508,7 @@ starts over with the process, and every time is in UTC.
   `{ticket}`. When the list is full, a new URL replaces the one that has gone
   longest without a request.
 - **Routes** has the requests, error rate and response times of each route since
-  startup, including health checks.
+  startup, including health checks and admin pages.
 - **Queue times** shows how many searches ended with and without a match and how
   long players waited in each case, over the last 24 hours or 14 days.
 - **Queues** shows who is searching now, and what became of the searches in each
@@ -520,8 +520,9 @@ starts over with the process, and every time is in UTC.
 
 Charts have a table view with the same numbers. The filter of a list finds the
 entries that contain every given word. Filters, time windows and other choices
-are part of the address, so a view can be bookmarked. The pages use no scripts,
-and show the state from when they were loaded.
+are part of the address, so a view can be bookmarked. The pages use no scripts.
+They show the state from when they were loaded, and can load themselves again
+every 30 seconds.
 
 None of this includes client addresses or user agents. Requests to the separate
 port 80 listener that `-autocert` opens with `-nohttp` are not counted.

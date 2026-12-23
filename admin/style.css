@@ -960,7 +960,7 @@ g:hover .target {
     border: 0;
   }
 
-  .updated span {
+  .updated :is(span, .auto) {
     display: none;
   }
 
@@ -1076,5 +1076,19 @@ g:hover .target {
   .stacked .text {
     width: 100%;
     min-width: 0;
+  }
+}
+
+/* Windows contrast themes drop the backgrounds that mark what is selected. */
+@media (forced-colors: active) {
+  a[aria-current] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .tag,
+  .notices li,
+  .all-clear {
+    border: 1px solid;
   }
 }

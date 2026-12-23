@@ -179,7 +179,7 @@ func searchChart(title string, window adminWindow, periods []adminActivity) admi
 func (admin *adminServer) queueTimes(w http.ResponseWriter, _ *http.Request, page adminPageData) {
 	window, windows := chooseWindow(page.Query, adminActivityWindows)
 	view := chooseView(page.Query)
-	if page.Query.refused(w) {
+	if page.refused(w) {
 		return
 	}
 	periods, total := window.activity(admin.lobby.Metrics.recentActivity(page.Now))
@@ -221,7 +221,7 @@ func (admin *adminServer) queues(w http.ResponseWriter, r *http.Request, page ad
 	data.MatchCount = len(admin.lobby.Matches)
 	admin.lobby.Mu.RUnlock()
 	var ok bool
-	data.List, ok = listPage(w, r, page.Query, queues, func(queue adminQueue) []string {
+	data.List, ok = listPage(w, r, page, queues, func(queue adminQueue) []string {
 		return []string{queue.Name, queue.ClientVersion, queue.PeerVersion}
 	})
 	if !ok {
@@ -232,7 +232,7 @@ func (admin *adminServer) queues(w http.ResponseWriter, r *http.Request, page ad
 
 func (admin *adminServer) matchResults(w http.ResponseWriter, _ *http.Request, page adminPageData) {
 	window, windows := chooseWindow(page.Query, adminActivityWindows)
-	if page.Query.refused(w) {
+	if page.refused(w) {
 		return
 	}
 	_, total := window.activity(admin.lobby.Metrics.recentActivity(page.Now))
@@ -254,7 +254,7 @@ func (admin *adminServer) matchResults(w http.ResponseWriter, _ *http.Request, p
 
 func (admin *adminServer) hours(w http.ResponseWriter, _ *http.Request, page adminPageData) {
 	view := chooseView(page.Query)
-	if page.Query.refused(w) {
+	if page.refused(w) {
 		return
 	}
 	var hours []adminActivity

@@ -20,6 +20,9 @@ var adminTemplates embed.FS
 //go:embed admin/style.css
 var adminStylesheet []byte
 
+// The version in its address lets browsers keep the stylesheet until it changes.
+var adminStyleVersion = fmt.Sprintf("%x", sha256.Sum256(adminStylesheet))[:16]
+
 func adminTemplate(files ...string) *template.Template {
 	layout := template.New("layout.gohtml").Funcs(adminTemplateFuncs)
 	return template.Must(layout.ParseFS(adminTemplates, append([]string{"admin/layout.gohtml"}, files...)...))
@@ -31,6 +34,7 @@ var (
 	adminFeedbackTemplate       = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/feedback.gohtml")
 	adminFeedbackDetailTemplate = adminTemplate("admin/detail.gohtml", "admin/feedback_detail.gohtml")
 	adminPerformanceTemplate    = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/performance.gohtml")
+	adminProblemTemplate        = adminTemplate("admin/problem.gohtml")
 	adminNetplayTemplate        = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/netplay.gohtml")
 )
 
@@ -42,6 +46,7 @@ type adminPageData struct {
 	Section     adminSection
 	Back        string // Leads from a report to its list.
 	Query       *adminQuery
+	Refresh     adminChoice
 	Now         time.Time
 	StartTime   time.Time
 }
@@ -107,6 +112,9 @@ func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler
 	admin.registerPage("Matchmaking", "/admin/queues", "Queues", admin.queues)
 	admin.registerPage("Matchmaking", "/admin/results", "Match results", admin.matchResults)
 	admin.registerPage("Matchmaking", "/admin/hours", "Time of day", admin.hours)
+	admin.mux.HandleFunc("GET /admin/", func(w http.ResponseWriter, r *http.Request) {
+		admin.pageData(r, adminSection{}).fail(w, http.StatusNotFound, "Page not found")
+	})
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	features := config.Game.Features
 	if features.CrashReports {
@@ -162,11 +170,22 @@ func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (admin *adminServer) pageData(r *http.Request, section adminSection) adminPageData {
+	query := newAdminQuery(r)
 	return adminPageData{
 		ServiceName: admin.serviceName, Available: admin.store != nil,
-		Groups: admin.groups, Sections: admin.sections, Section: section, Query: newAdminQuery(r),
-		Now: time.Now(), StartTime: serverStartTime,
+		Groups: admin.groups, Sections: admin.sections, Section: section, Query: query,
+		Refresh: query.choose("refresh", "Refresh", "off", adminOption{"off", "Stop"}, adminOption{"30", "Every 30 s"}),
+		Now:     time.Now(), StartTime: serverStartTime,
 	}
+}
+
+// fail answers with a page that keeps the navigation around the message.
+func (page adminPageData) fail(w http.ResponseWriter, status int, message string) {
+	nameError(w, message)
+	writeHTMLStatus(w, status, adminProblemTemplate, struct {
+		adminPageData
+		Message string
+	}{page, message})
 }
 
 // addToNavigation keeps the order of registration, within and between groups.
@@ -192,8 +211,11 @@ func (admin *adminServer) registerPage(group, path, name string, serve func(http
 	})
 }
 
-func (admin *adminServer) style(w http.ResponseWriter, _ *http.Request) {
+func (admin *adminServer) style(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	if r.URL.RawQuery == "v="+adminStyleVersion {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
 	_, _ = w.Write(adminStylesheet)
 }
 
@@ -209,12 +231,12 @@ func registerAdminSection[T any, P recordPointer[T]](
 		if admin.store != nil {
 			var err error
 			if records, err = readRecords[T, P](admin.store, collection); err != nil {
-				adminReadError(w, err)
+				page.failRead(w, err)
 				return
 			}
 		}
 		slices.Reverse(records)
-		rows, ok := listPage(w, r, page.Query, records, text)
+		rows, ok := listPage(w, r, page, records, text)
 		if !ok {
 			return
 		}
@@ -227,14 +249,15 @@ func registerAdminSection[T any, P recordPointer[T]](
 		return
 	}
 	admin.mux.HandleFunc("GET "+section.Path+"/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if admin.store == nil {
-			http.NotFound(w, r)
-			return
-		}
-		records, err := readRecords[T, P](admin.store, collection)
-		if err != nil {
-			adminReadError(w, err)
-			return
+		page := admin.pageData(r, section)
+		page.Back = section.Path
+		var records []T
+		if admin.store != nil {
+			var err error
+			if records, err = readRecords[T, P](admin.store, collection); err != nil {
+				page.failRead(w, err)
+				return
+			}
 		}
 		slices.Reverse(records)
 		path := func(i int) string {
@@ -247,8 +270,6 @@ func registerAdminSection[T any, P recordPointer[T]](
 			if P(&records[i]).header().ID != r.PathValue("id") {
 				continue
 			}
-			page := admin.pageData(r, section)
-			page.Back = section.Path
 			if number := i/maxAdminRows + 1; number > 1 {
 				page.Back += "?page=" + strconv.Itoa(number)
 			}
@@ -259,7 +280,7 @@ func registerAdminSection[T any, P recordPointer[T]](
 			}{page, records[i], path(i - 1), path(i + 1)})
 			return
 		}
-		http.NotFound(w, r)
+		page.fail(w, http.StatusNotFound, "Report not found")
 	})
 }
 
@@ -282,7 +303,7 @@ func (r netplayRecord) filterText() []string {
 	return []string{r.ID, r.AppVersion, r.Event}
 }
 
-func adminReadError(w http.ResponseWriter, err error) {
+func (page adminPageData) failRead(w http.ResponseWriter, err error) {
 	slog.Error("Stored reports could not be read", "error", err)
-	http.Error(w, "Report storage unavailable", http.StatusServiceUnavailable)
+	page.fail(w, http.StatusServiceUnavailable, "Report storage unavailable")
 }

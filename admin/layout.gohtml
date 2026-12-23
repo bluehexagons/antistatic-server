@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  {{if eq .Refresh.Value "30"}}<meta http-equiv="refresh" content="30">{{end}}
   <title>{{template "title" .}} · {{.ServiceName}} admin</title>
   <link rel="icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/admin/style.css">
+  <link rel="stylesheet" href="{{stylesheet}}">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
@@ -24,7 +25,15 @@
         </div>
       {{end}}
     </nav>
-    <p class="updated"><span>Updated {{.Now.UTC.Format "15:04:05"}} UTC</span> <a href="{{.Query.Here}}">Refresh</a></p>
+    <p class="updated">
+      <span>Updated {{.Now.UTC.Format "15:04:05"}} UTC</span>
+      <a href="{{.Query.Here}}">Refresh</a>
+      {{if eq .Refresh.Value "30"}}
+        <a href="{{.Refresh.Link "off"}}">Stop updating</a>
+      {{else if not .Back}}
+        <a class="auto" href="{{.Refresh.Link "30"}}">Every 30 s</a>
+      {{end}}
+    </p>
     <button class="menu" type="button" popovertarget="menu">Menu</button>
   </div>
   <main id="content" tabindex="-1">
