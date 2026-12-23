@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -46,8 +47,8 @@ func TestEventsHandler(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/events", nil)
 	eventsHandler(DefaultConfig().Events)(rec, req)
-	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "public, max-age=300" {
-		t.Fatalf("events response = status %d, cache %q", rec.Code, rec.Header().Get("Cache-Control"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events response = status %d, want 200", rec.Code)
 	}
 	var response eventsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
@@ -56,4 +57,30 @@ func TestEventsHandler(t *testing.T) {
 	if len(response.Events) != 2 {
 		t.Fatalf("events response = %#v, want two events", response.Events)
 	}
+}
+
+func TestEventsCacheExpiresAtTransition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		start := now.Truncate(time.Minute).Add(time.Minute)
+		event := QueueEventConfig{
+			Weekday: ConfigWeekday(start.Weekday()), StartHourUTC: start.Hour(),
+			StartMinuteUTC: start.Minute(), Duration: ConfigDuration(time.Minute),
+		}
+		handler := eventsHandler([]QueueEventConfig{event})
+		check := func(want string) {
+			t.Helper()
+			rec := httptest.NewRecorder()
+			handler(rec, httptest.NewRequest(http.MethodGet, "/events", nil))
+			if got := rec.Header().Get("Cache-Control"); got != want {
+				t.Errorf("Cache-Control at %v = %q, want %q", time.Now(), got, want)
+			}
+		}
+		time.Sleep(start.Sub(now) - 500*time.Millisecond)
+		check("public, max-age=0")
+		time.Sleep(500 * time.Millisecond)
+		check("public, max-age=60")
+		time.Sleep(time.Minute)
+		check("public, max-age=300")
+	})
 }

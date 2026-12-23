@@ -67,23 +67,25 @@ func (l *Lobby) Clean(now time.Time, memberTimeout time.Duration) {
 func (l *Lobby) CheckIn(ip string, port int, token string, localIPs []string, localEndpoints []Endpoint, now time.Time) (string, error) {
 	l.Mu.Lock()
 	defer l.Mu.Unlock()
-	if token != "" {
-		for _, m := range l.Members {
-			if !tokensEqual(m.Token, token) {
-				continue
-			}
-			m.Endpoints = m.endpointCheckIns.merge(m.Endpoints, ip, port, now)
-			m.CheckedIn = now
-			m.LocalIPs = localIPs
-			m.LocalEndpoints = localEndpoints
-			return m.Token, nil
-		}
-		return "", errLobbyMemberTokenMismatch
-	}
+	// Check the whole lobby before moving a member to a new endpoint.
+	// Two clients behind one NAT can otherwise publish the same mapping.
+	var owner *Member
 	for _, m := range l.Members {
-		if m.MatchesEndpoint(ip, port) {
+		if tokensEqual(m.Token, token) {
+			owner = m
+		} else if m.MatchesEndpoint(ip, port) {
 			return "", errLobbyMemberTokenMismatch
 		}
+	}
+	if token != "" {
+		if owner == nil {
+			return "", errLobbyMemberTokenMismatch
+		}
+		owner.Endpoints = owner.endpointCheckIns.merge(owner.Endpoints, ip, port, now)
+		owner.CheckedIn = now
+		owner.LocalIPs = localIPs
+		owner.LocalEndpoints = localEndpoints
+		return owner.Token, nil
 	}
 	if len(l.Members) >= maxLobbyMembers {
 		return "", errLobbyFull

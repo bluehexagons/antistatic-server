@@ -558,6 +558,8 @@ response.
 Each public address family expires independently after `timeouts.lobby_member`
 without a check-in on that family. A membership stays active while another
 family keeps checking in. A returning family can use the same member token.
+A check-in that would duplicate another live member's public IP and port
+returns 403, including when refreshing an existing membership.
 
 ### Lobby Check-In Response
 
@@ -751,7 +753,9 @@ through `/events`, the health responses, and matchmaking responses:
 The schedule is a suggestion to concentrate otherwise sparse activity, not a
 tracked session. Clients should convert `starts_at_utc` and `ends_at_utc` to
 local time and may show a reminder or countdown. UTC keeps the advertised
-instant stable when local daylight-saving rules change.
+instant stable when local daylight-saving rules change. The cache lifetime of
+`/events` is at most five minutes and ends at the next event start or end,
+whichever comes first.
 
 ### Matchmaking Matched Response
 

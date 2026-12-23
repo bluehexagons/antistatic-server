@@ -165,7 +165,7 @@ type MatchmakingQueue struct {
 	lastActive            time.Time
 	Attempts              int64
 	Matches               int64
-	AverageMatchWaitMs    int64
+	MatchWaitTotalMs      int64
 	SuccessfulConnections int64
 	FailedConnections     int64
 	Cancellations         int64
@@ -552,22 +552,18 @@ func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket,
 		}
 		response.PlayersWaiting++
 		waitMs := max(0, now.Sub(other.CreatedAt).Milliseconds())
-		if waitMs > response.OldestWaitMs {
-			response.OldestWaitMs = waitMs
-		}
-	}
-
-	if ticket.MatchedID == "" {
-		response.OwnWaitMs = max(0, now.Sub(ticket.CreatedAt).Milliseconds())
-		if response.OwnWaitMs > response.OldestWaitMs {
-			response.OldestWaitMs = response.OwnWaitMs
+		response.OldestWaitMs = max(response.OldestWaitMs, waitMs)
+		if other == ticket {
+			response.OwnWaitMs = waitMs
 		}
 	}
 
 	if stats := h.Queues[queueKey]; stats != nil {
 		response.QueueAttemptCount = stats.Attempts
 		response.MatchCount = stats.Matches
-		response.AverageMatchWaitMs = stats.AverageMatchWaitMs
+		if stats.Matches > 0 {
+			response.AverageMatchWaitMs = stats.MatchWaitTotalMs / stats.Matches
+		}
 		response.MatchSuccessCount = stats.SuccessfulConnections
 		response.MatchFailureCount = stats.FailedConnections
 		response.QueueCancellationCount = stats.Cancellations
@@ -930,9 +926,12 @@ func (h *lobbyHandler) publishMatchLocked(match *Match, now time.Time) {
 	if match.account != nil {
 		first.accountMatchPublished, second.accountMatchPublished = true, true
 	}
-	h.recordMatchmakingQueueWaitLocked(match, first, second)
 	waitMs := max(0, (match.CreatedAt.Sub(first.CreatedAt).Milliseconds()+match.CreatedAt.Sub(second.CreatedAt).Milliseconds())/2)
-	h.Metrics.recordMatchmakingMatch(match.CreatedAt, time.Duration(waitMs)*time.Millisecond)
+	// Rounding an average after each match eventually stops it changing.
+	stats := h.queueStatsLocked(first.pool(), now)
+	stats.Matches++
+	stats.MatchWaitTotalMs += waitMs
+	h.Metrics.recordMatchmakingMatch(now, time.Duration(waitMs)*time.Millisecond)
 	first.notifyStateChangedLocked()
 	second.notifyStateChangedLocked()
 	h.Metrics.recordSuccessfulMatch()
@@ -945,13 +944,6 @@ func (h *lobbyHandler) matchmakingPairResponseLocked(ticket *MatchmakingTicket, 
 	resp := h.matchmakingTicketResponseLocked("matched", ticket, now)
 	resp.Match = match.responseFor(ticket.ID)
 	return resp
-}
-
-func (h *lobbyHandler) recordMatchmakingQueueWaitLocked(match *Match, first, second *MatchmakingTicket) {
-	stats := h.queueStatsLocked(first.pool(), match.CreatedAt)
-	waitMs := max(0, (match.CreatedAt.Sub(first.CreatedAt).Milliseconds()+match.CreatedAt.Sub(second.CreatedAt).Milliseconds())/2)
-	stats.Matches++
-	stats.AverageMatchWaitMs += (waitMs - stats.AverageMatchWaitMs) / stats.Matches
 }
 
 // queueStatsLocked returns a pool's statistics for recording an event. Every
@@ -1196,17 +1188,15 @@ func (h *lobbyHandler) cancelMatchmakingLocked(version, queue, ticketID string, 
 	}
 	h.recordQueueCancellationLocked(ticket, now)
 
-	resp := h.matchmakingTicketResponseLocked("canceled", ticket, now)
-
-	if ticket.MatchedID != "" {
-		if match, ok := h.Matches[ticket.MatchedID]; ok {
-			h.retireMatchLocked(ticket.MatchedID, match)
-			h.deleteTicketLocked(version, queue, ticketID, now)
-			return resp, http.StatusOK
-		}
+	if match := h.Matches[ticket.MatchedID]; match != nil {
+		resp := h.matchmakingTicketResponseLocked("canceled", ticket, now)
+		h.retireMatchLocked(ticket.MatchedID, match)
+		h.deleteTicketLocked(version, queue, ticketID, now)
+		return resp, http.StatusOK
 	}
+	// Remove the departing player before reporting the remaining queue.
 	h.deleteTicketLocked(version, queue, ticketID, now)
-	return resp, http.StatusOK
+	return h.matchmakingTicketResponseLocked("canceled", ticket, now), http.StatusOK
 }
 
 func (h *lobbyHandler) addWaitingTicketLocked(ticket *MatchmakingTicket) {

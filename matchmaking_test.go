@@ -1515,6 +1515,9 @@ func TestMatchmakingDeleteRemovesWaitingTicket(t *testing.T) {
 	if response.Status != "canceled" {
 		t.Fatalf("delete response = %#v, want canceled", response)
 	}
+	if response.Queue == nil || response.Queue.PlayersWaiting != 0 || response.Queue.QueueCancellationCount != 1 {
+		t.Fatalf("canceled ticket still counted in queue: %+v", response.Queue)
+	}
 
 	h.Mu.RLock()
 	defer h.Mu.RUnlock()
@@ -1887,5 +1890,28 @@ func TestLateCancelExpiresWaitingTicketBeforeCountingCancellation(t *testing.T) 
 				t.Fatalf("late DELETE counted as a cancellation: %+v", stats)
 			}
 		})
+	}
+}
+
+func TestQueueWaitAverageIncludesSmallChanges(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Unix(1000, 0)
+	pool := testPool("default")
+	var response *matchmakingResponse
+	for i, wait := range []time.Duration{0, time.Millisecond, 2 * time.Millisecond} {
+		for j := range 2 {
+			var status int
+			response, status = h.refreshOrCreateMatchmakingTicketLocked(fmt.Sprintf("T%d%d", i, j), pool,
+				"198.51.100.10", 45860+j, matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "", accountBinding{}, now)
+			if status != http.StatusOK {
+				t.Fatalf("registration = %d", status)
+			}
+			if j == 0 {
+				now = now.Add(wait * 2)
+			}
+		}
+	}
+	if response.Queue.MatchCount != 3 || response.Queue.AverageMatchWaitMs != 1 {
+		t.Fatalf("waits of 0, 1, 2 ms should average 1 ms, got %+v", response.Queue)
 	}
 }

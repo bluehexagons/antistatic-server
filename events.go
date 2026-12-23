@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -81,8 +82,19 @@ func eventsHandler(definitions []QueueEventConfig) http.HandlerFunc {
 		if !publicReadMethod(w, r) {
 			return
 		}
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		now := time.Now()
+		events := recurringQueueEvents(definitions, now)
+		// Never cache the active flag across a start or end boundary.
+		maxAge := 5 * time.Minute
+		for _, event := range events {
+			change := event.StartsAtUTC
+			if event.Active {
+				change = event.EndsAtUTC
+			}
+			maxAge = min(maxAge, change.Sub(now))
+		}
+		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", maxAge/time.Second))
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(eventsResponse{Events: recurringQueueEvents(definitions, time.Now())})
+		_ = json.NewEncoder(w).Encode(eventsResponse{Events: events})
 	}
 }

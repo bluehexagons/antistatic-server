@@ -35,31 +35,31 @@ func serveLobbyRequestWithToken(h *lobbyHandler, method, target, remoteAddr stri
 // The tuple is fixture syntax only; TestLegacyProtocolRoutesAreRemoved exercises
 // the actual router boundary directly.
 func serveLobbyRequestWithBody(h *lobbyHandler, method, target, remoteAddr, token, body string) *httptest.ResponseRecorder {
-	rawTarget, _, _ := strings.Cut(target, "?")
+	rawTarget, query, _ := strings.Cut(target, "?")
 	parts := strings.Split(strings.Trim(rawTarget, "/"), "/")
 	if len(parts) != 4 || parts[1] != "lobby" {
 		panic("invalid lobby test target: " + target)
 	}
 	key := parts[2]
 	port, _ := strconv.Atoi(parts[3])
-	payload := map[string]any{
-		"client_version":   "0.9.5",
-		"compatibility_id": h.Config.Service.CompatibilityID,
-		"port":             port,
-	}
+	payload := make(map[string]any)
 	if body != "" {
 		if err := json.Unmarshal([]byte(body), &payload); err != nil {
 			payload = nil
 		}
 	}
 	if payload != nil {
-		payload["client_version"] = "0.9.5"
+		payload["client_version"] = parts[0]
 		payload["compatibility_id"] = h.Config.Service.CompatibilityID
 		payload["port"] = port
 		data, _ := json.Marshal(payload)
 		body = string(data)
 	}
-	req := httptest.NewRequest(method, apiPrefix+"/lobbies/"+key, strings.NewReader(body))
+	target = apiPrefix + "/lobbies/" + key
+	if query != "" {
+		target += "?" + query
+	}
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.RemoteAddr = remoteAddr
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -896,5 +896,24 @@ func TestLobbyDropsPublicLocalIPs(t *testing.T) {
 				t.Fatalf("public IP leaked through local_ips: %v", m.LocalIPs)
 			}
 		}
+	}
+}
+
+func TestLobbyRefreshCannotDuplicateAnotherMembersEndpoint(t *testing.T) {
+	h := newTestLobbyHandler()
+	const addr = "198.51.100.10:32000"
+	const first = "/0.9.5/lobby/ABC123/45860"
+	const second = "/0.9.5/lobby/ABC123/45861"
+	owner := decodeLobbyResponse(t, serveLobbyRequest(h, http.MethodPut, first, addr))
+	other := decodeLobbyResponse(t, serveLobbyRequest(h, http.MethodPut, second, addr))
+	for _, pair := range []struct{ target, token string }{{first, other.Token}, {second, owner.Token}} {
+		rec := serveLobbyRequestWithToken(h, http.MethodPut, pair.target, addr, pair.token)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("conflicting refresh = %d, want 403", rec.Code)
+		}
+	}
+	refresh := decodeLobbyResponse(t, serveLobbyRequestWithToken(h, http.MethodPut, first, addr, owner.Token))
+	if !reflect.DeepEqual(refresh.Lobby, other.Lobby) {
+		t.Fatal("rejected refresh changed a lobby endpoint")
 	}
 }
