@@ -390,3 +390,69 @@ func TestAccountPrepareSkipsRedeemWhenCanceledAndSeparatesInflight(t *testing.T)
 		t.Fatalf("saturated redeem semaphore blocked match confirmation: code=%d calls=%d", code, matchCalls.Load())
 	}
 }
+
+func TestAccountMatchHonorsBothDeadlines(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		introTTL   time.Duration
+		assignment time.Duration
+		replyDelay time.Duration
+	}{
+		{name: "assignment expires first", introTTL: time.Minute, assignment: time.Second},
+		{name: "introduction expires during registration", introTTL: time.Second, assignment: time.Minute, replyDelay: 2 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				h := newTestLobbyHandler()
+				h.Config.Timeouts.MatchmakingMatch = ConfigDuration(test.introTTL)
+				accounts, err := newAccountAPI("https://accounts.example", "test_relay_credential_for_account_db")
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.Accounts = accounts
+				h.Accounts.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+					time.Sleep(test.replyDelay)
+					w := httptest.NewRecorder()
+					err := json.NewEncoder(w).Encode(accountConfirmation{
+						MatchID: "rm_00000000000000000000000000000001", ExpiresAt: now.Add(test.assignment),
+					})
+					return w.Result(), err
+				})
+
+				pool := testPool(accountMatchmakingQueue)
+				register := func(id, ip, bindingID string) *matchmakingResponse {
+					t.Helper()
+					response, status := h.refreshOrCreateMatchmakingTicketLocked(id, pool, ip, 45860,
+						matchmakingMetadata{Character: "Carbon"}, "", nil, nil, nil, "",
+						accountBinding{ID: bindingID, ExpiresAt: now.Add(time.Minute)}, now)
+					if status != http.StatusOK || response == nil || response.Status != "waiting" {
+						t.Fatalf("initial ticket = %+v, %d, want waiting", response, status)
+					}
+					return response
+				}
+				first := register("First", "198.51.100.10", "qg_00000000000000000000000000000001")
+				register("Second", "198.51.100.11", "qg_00000000000000000000000000000002")
+				h.confirmAccountMatch(t.Context(), pool.CompatibilityID, "First", first.Token)
+				if test.replyDelay == 0 {
+					response, status, _ := h.matchmakingState(pool.CompatibilityID, pool.Queue, "First", first.Token)
+					if status != http.StatusOK || response == nil || response.Match == nil || response.Match.AccountMatchID == "" {
+						t.Fatalf("confirmed ticket = %+v, %d, want a match", response, status)
+					}
+					time.Sleep(test.assignment)
+				}
+				response, status, _ := h.matchmakingState(pool.CompatibilityID, pool.Queue, "First", first.Token)
+				if status != http.StatusOK || response == nil || response.Status != "canceled" || response.Match != nil || len(response.Endpoints) != 0 {
+					t.Fatalf("expired ticket = %+v, %d, want canceled and scrubbed", response, status)
+				}
+				wantPublished := int64(1)
+				if test.replyDelay > 0 {
+					wantPublished = 0
+				}
+				if published := h.Metrics.successfulMatches.Load(); published != wantPublished {
+					t.Fatalf("published %d matches, want %d", published, wantPublished)
+				}
+			})
+		})
+	}
+}

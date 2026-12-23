@@ -1915,3 +1915,30 @@ func TestQueueWaitAverageIncludesSmallChanges(t *testing.T) {
 		t.Fatalf("waits of 0, 1, 2 ms should average 1 ms, got %+v", response.Queue)
 	}
 }
+
+func TestQueueSnapshotExpiresStaleCodeLease(t *testing.T) {
+	h := newTestLobbyHandler()
+	now := time.Unix(1000, 0)
+	h.Config.Timeouts.MatchmakingTagLease = ConfigDuration(2 * time.Second)
+	pool := testPool("code.alpha1-bravo2")
+	register := func(id, self, peer string, at time.Time) *matchmakingResponse {
+		t.Helper()
+		// Sharing the same endpoint keeps both searches waiting.
+		response, status := h.refreshOrCreateMatchmakingTicketLocked(id, pool, "198.51.100.10", 45860,
+			matchmakingMetadata{Character: "Carbon"}, "", &matchmakingTagPair{Self: self, Peer: peer}, nil, nil, "", accountBinding{}, at)
+		if status != http.StatusOK || response.Status != "waiting" {
+			t.Fatalf("registration = %+v, %d, want waiting", response, status)
+		}
+		return response
+	}
+	register("Older", "ALPHA1", "BRAVO2", now)
+	newer := register("Newer", "BRAVO2", "ALPHA1", now.Add(time.Second))
+	if newer.Queue.PlayersWaiting != 2 {
+		t.Fatalf("waiting players at registration = %d, want 2", newer.Queue.PlayersWaiting)
+	}
+	response, status := h.matchmakingStateLocked(pool.CompatibilityID, pool.Queue, "Newer", newer.Token, now.Add(2500*time.Millisecond))
+	if status != http.StatusOK || response.Queue.PlayersWaiting != 1 || response.Queue.OldestWaitMs != 1500 ||
+		response.Queue.QueueExpirationCount != 1 {
+		t.Fatalf("queue after lease expiration = %+v, %d, want one player waiting for 1500 ms and one expiration", response.Queue, status)
+	}
+}

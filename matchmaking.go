@@ -363,7 +363,7 @@ func (m *Match) responseFor(ticketID string) *matchmakingMatchResponse {
 		MatchedAtMs: m.CreatedAt.UnixMilli(),
 	}
 	if m.account != nil {
-		response.AccountMatchID = m.account.matchID
+		response.AccountMatchID = m.account.confirmation.MatchID
 	}
 	// LAN candidates are only safe to reveal to a peer that shares one of
 	// our public IPs (i.e. is plausibly behind the same NAT). With two
@@ -471,9 +471,8 @@ func (h *lobbyHandler) expireMatchLocked(matchID string, match *Match, now time.
 	if match == nil {
 		return false
 	}
-	bindingExpired := match.account != nil && match.account.matchID == "" &&
-		!match.account.registering && !now.Before(match.account.bindingDeadline)
-	if !bindingExpired && !match.expired(now, h.Config.Timeouts.MatchmakingMatch.Duration()) {
+	accountExpired := match.account != nil && match.account.expired(now)
+	if !accountExpired && !match.expired(now, h.Config.Timeouts.MatchmakingMatch.Duration()) {
 		return false
 	}
 	h.retireMatchLocked(matchID, match)
@@ -547,7 +546,7 @@ func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket,
 	response := &matchmakingQueueResponse{}
 
 	for _, other := range h.Waiting[queueKey] {
-		if other.MatchedID != "" || !other.waiting(now, h.Config.Timeouts.MatchmakingTicket.Duration()) {
+		if other.MatchedID != "" || h.expireTicketLocked(other, now) == nil {
 			continue
 		}
 		response.PlayersWaiting++
@@ -938,7 +937,7 @@ func (h *lobbyHandler) publishMatchLocked(match *Match, now time.Time) {
 }
 
 func (h *lobbyHandler) matchmakingPairResponseLocked(ticket *MatchmakingTicket, match *Match, now time.Time) *matchmakingResponse {
-	if match.account != nil && match.account.matchID == "" {
+	if match.account != nil && match.account.confirmation.MatchID == "" {
 		return h.matchmakingTicketResponseLocked("waiting", ticket, now)
 	}
 	resp := h.matchmakingTicketResponseLocked("matched", ticket, now)

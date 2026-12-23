@@ -110,7 +110,16 @@ type accountPairing struct {
 	bindingDeadline time.Time
 	retryAt         time.Time
 	registering     bool
-	matchID         string
+	confirmation    accountConfirmation
+}
+
+func (pair *accountPairing) expired(now time.Time) bool {
+	if pair.confirmation.MatchID != "" {
+		return !now.Before(pair.confirmation.ExpiresAt)
+	}
+	// The account service can confirm a registration that began before the
+	// binding deadline even if the reply arrives afterwards.
+	return !pair.registering && !now.Before(pair.bindingDeadline)
 }
 
 // post calls the account service. It returns 200 with a usable reply, any other
@@ -270,16 +279,12 @@ func (h *lobbyHandler) claimAccountRegistration(version, ticketID, token string)
 		return nil
 	}
 	match := h.Matches[ticket.MatchedID]
-	if match == nil || match.account == nil {
+	now := time.Now()
+	if match == nil || match.account == nil || h.expireMatchLocked(match.ID, match, now) {
 		return nil
 	}
 	pair := match.account
-	now := time.Now()
-	if pair.matchID != "" || pair.registering || now.Before(pair.retryAt) {
-		return nil
-	}
-	if !now.Before(pair.bindingDeadline) {
-		h.retireMatchLocked(match.ID, match)
+	if pair.confirmation.MatchID != "" || pair.registering || now.Before(pair.retryAt) {
 		return nil
 	}
 	pair.registering = true
@@ -300,11 +305,11 @@ func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketI
 	status, retry := h.Accounts.post(ctx, h.Accounts.matchInflight, "/v1/relay/matches", pair.assignment, &confirmation)
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
-	if h.Matches[match.ID] != match {
+	now := time.Now()
+	if h.Matches[match.ID] != match || h.expireMatchLocked(match.ID, match, now) {
 		return
 	}
 	pair.registering = false
-	now := time.Now()
 	if status == http.StatusConflict {
 		h.retireMatchLocked(match.ID, match)
 		return
@@ -317,6 +322,10 @@ func (h *lobbyHandler) confirmAccountMatch(ctx context.Context, version, ticketI
 		}
 		return
 	}
-	pair.matchID = confirmation.MatchID
+	pair.confirmation = confirmation
+	if pair.expired(now) {
+		h.retireMatchLocked(match.ID, match)
+		return
+	}
 	h.publishMatchLocked(match, now)
 }
