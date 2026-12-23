@@ -315,7 +315,7 @@ func TestHTTPHandlerDecoratesRejectedRequests(t *testing.T) {
 	defer limiter.Stop()
 	handler := newHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}), limiter)
+	}), limiter, &httpTraffic{})
 
 	for _, test := range []struct {
 		name, remote string
@@ -353,7 +353,7 @@ func TestHTTPHandlerBoundsBodyAndDuration(t *testing.T) {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); !ok || len(body) != maxRequestBytes {
 			t.Errorf("oversized body read = %d bytes, %v; want %d and a size error", len(body), err, maxRequestBytes)
 		}
-	}), limiter)
+	}), limiter, &httpTraffic{})
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", maxRequestBytes+1)))
 	request.RemoteAddr = "198.51.100.10:32000"
 	handler.ServeHTTP(httptest.NewRecorder(), request)

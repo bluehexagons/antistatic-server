@@ -31,12 +31,15 @@ var trustedProxyRanges []*net.IPNet
 // newHTTPHandler wraps the application in the middleware shared by every
 // listener that serves it. Headers go outside the limiter so its rejections
 // carry them too; without CORS headers a browser client cannot read a 429.
-func newHTTPHandler(app http.Handler, limiter *rateLimiter) http.Handler {
-	return requestIDMiddleware(
-		securityHeaders(
-			limiter.middleware(
-				maxBytes(maxRequestBytes)(
-					withTimeout(requestTimeout)(app),
+// Traffic goes outside everything, so that it counts every answer.
+func newHTTPHandler(app http.Handler, limiter *rateLimiter, traffic *httpTraffic) http.Handler {
+	return traffic.middleware(
+		requestIDMiddleware(
+			securityHeaders(
+				limiter.middleware(
+					maxBytes(maxRequestBytes)(
+						withTimeout(requestTimeout)(app),
+					),
 				),
 			),
 		),
@@ -132,6 +135,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		}
 
 		if r.Method == "OPTIONS" && !adminRequest && !ingestionRequest {
+			nameRoute(w, routePreflight)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -331,6 +335,7 @@ func (rl *rateLimiter) middleware(next http.Handler) http.Handler {
 			}
 		}
 		if ip == "" {
+			nameRoute(w, routeRejected)
 			if rl.metrics != nil {
 				rl.metrics.recordHTTPError("Unable to determine client IP", http.StatusBadRequest)
 			}
@@ -338,6 +343,7 @@ func (rl *rateLimiter) middleware(next http.Handler) http.Handler {
 			return
 		}
 		if !rl.allow(ip) {
+			nameRoute(w, routeRejected)
 			if rl.metrics != nil {
 				rl.metrics.recordHTTPError("Rate limit exceeded", http.StatusTooManyRequests)
 			}
@@ -456,7 +462,13 @@ func forwardedClientIP(values []string) string {
 func maxBytes(n int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Body = http.MaxBytesReader(w, r.Body, n)
+			// Only net/http's own writer can close the connection of a client
+			// that sends too much, rather than read the rest of its body.
+			limited := w
+			if observed, ok := w.(*observedResponse); ok {
+				limited = observed.Unwrap()
+			}
+			r.Body = http.MaxBytesReader(limited, r.Body, n)
 			next.ServeHTTP(w, r)
 		})
 	}

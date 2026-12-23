@@ -23,10 +23,23 @@ func adminRequest(method, target, username, password string, secure bool) *http.
 	return request
 }
 
-func TestAdminRequiresTLSAndConstantTimeCredentials(t *testing.T) {
-	admin := securityHeaders(newAdminHandler(nil, "operator", "correct horse battery staple", "Antistatic", DefaultConfig().Features))
+func newTestAdmin(store *reportStore, features FeatureConfig) http.Handler {
+	config := applicationConfig{Store: store, AdminUsername: "operator", AdminPassword: "password", Game: DefaultConfig()}
+	config.Game.Features = features
+	return newAdminHandler(config, newLobbyHandler(config.Game))
+}
+
+// adminPage requests an admin page as the operator.
+func adminPage(admin http.Handler, target string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "correct horse battery staple", false))
+	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, target, "operator", "password", true))
+	return recorder
+}
+
+func TestAdminRequiresTLSAndConstantTimeCredentials(t *testing.T) {
+	admin := securityHeaders(newTestAdmin(nil, DefaultConfig().Features))
+	recorder := httptest.NewRecorder()
+	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", false))
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("insecure admin status = %d, want 400", recorder.Code)
 	}
@@ -47,11 +60,11 @@ func TestAdminRequiresTLSAndConstantTimeCredentials(t *testing.T) {
 	}
 
 	recorder = httptest.NewRecorder()
-	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "correct horse battery staple", true))
+	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "storage is unavailable") {
 		t.Fatalf("authenticated unavailable admin = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	request := adminRequest(http.MethodGet, "/admin/", "operator", "correct horse battery staple", true)
+	request := adminRequest(http.MethodGet, "/admin/", "operator", "password", true)
 	request.Header.Add("Authorization", request.Header.Get("Authorization"))
 	recorder = httptest.NewRecorder()
 	admin.ServeHTTP(recorder, request)
@@ -73,7 +86,7 @@ func TestAdminRegistersOnlyEnabledReportSections(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	admin := newAdminHandler(store, "operator", "password", "Another Game", features)
+	admin := newTestAdmin(store, features)
 
 	overview := httptest.NewRecorder()
 	admin.ServeHTTP(overview, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
@@ -108,7 +121,7 @@ func TestAdminEscapesStoredFeedback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(store, DefaultConfig().Features)
 	recorder := httptest.NewRecorder()
 	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/feedback/"+id, "operator", "password", true))
 	if recorder.Code != http.StatusOK {
@@ -125,7 +138,7 @@ func TestAdminEscapesStoredFeedback(t *testing.T) {
 		t.Fatal("missing link to related crash")
 	}
 	for _, target := range []string{"/admin/feedback", "/admin/feedback/" + id} {
-		admin := newAdminHandler(store, "operator", "password", "Antistatic", FeatureConfig{FeedbackReports: true})
+		admin := newTestAdmin(store, FeatureConfig{FeedbackReports: true})
 		recorder := httptest.NewRecorder()
 		admin.ServeHTTP(recorder, adminRequest(http.MethodGet, target, "operator", "password", true))
 		body := recorder.Body.String()
@@ -147,7 +160,7 @@ func TestAdminAcceptsForwardedHTTPSOnlyFromTrustedProxy(t *testing.T) {
 	if err := setTrustedProxyCIDRs("10.0.0.0/8"); err != nil {
 		t.Fatal(err)
 	}
-	admin := newAdminHandler(nil, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(nil, DefaultConfig().Features)
 	for _, test := range []struct {
 		remote string
 		tls    bool
@@ -188,7 +201,7 @@ func TestAdminCategoryReadsAndStorageErrors(t *testing.T) {
 	if err := os.Remove(store.collectionPath(feedbackCollection)); err != nil {
 		t.Fatal(err)
 	}
-	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(store, DefaultConfig().Features)
 	for _, target := range []string{"/admin/crash", "/admin/crash/" + crashID} {
 		recorder := httptest.NewRecorder()
 		admin.ServeHTTP(recorder, adminRequest(http.MethodGet, target, "operator", "password", true))
@@ -226,7 +239,7 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 		}
 		lastID = id
 	}
-	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(store, DefaultConfig().Features)
 	recorder := httptest.NewRecorder()
 	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/crash", "operator", "password", true))
 	if recorder.Code != http.StatusOK {
@@ -272,7 +285,7 @@ func TestAdminOverviewCountsEachCollection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(store, DefaultConfig().Features)
 	recorder := httptest.NewRecorder()
 	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
 	for i, name := range []string{"Crash reports", "Feedback", "Gameplay samples", "Performance samples", "Netplay reports"} {
@@ -310,7 +323,7 @@ func TestAdminRendersGameplayPerformanceAndNetplayRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(store, DefaultConfig().Features)
 	for _, test := range []struct {
 		target string
 		want   string
@@ -335,7 +348,7 @@ func TestAdminChallengeScopeAndResponsePolicy(t *testing.T) {
 	t.Cleanup(app.Close)
 	limiter := newRateLimiter(60, 120, time.Minute)
 	t.Cleanup(limiter.Stop)
-	handler := newHTTPHandler(app, limiter)
+	handler := newHTTPHandler(app, limiter, &httpTraffic{})
 	for _, test := range []struct {
 		method, target string
 		secure, auth   bool
@@ -393,7 +406,7 @@ func TestAdminEmptyAndInvalidPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	admin := newTestAdmin(store, DefaultConfig().Features)
 	for _, collection := range storeCollections {
 		rec := httptest.NewRecorder()
 		admin.ServeHTTP(rec, adminRequest(http.MethodGet, "/admin/"+string(collection), "operator", "password", true))

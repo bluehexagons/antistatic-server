@@ -164,7 +164,7 @@ func TestServeShutdownReleasesParkedPolls(t *testing.T) {
 	defer limiter.Stop()
 	lobby := newLobbyHandler(DefaultConfig())
 	lobby.stopping = ctx.Done()
-	origin, _, stopped := startServer(t, ctx, newHTTPHandler(lobby, limiter))
+	origin, _, stopped := startServer(t, ctx, newHTTPHandler(lobby, limiter, &lobby.Metrics.traffic))
 
 	type result struct {
 		status string

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxAdminRows = 500
@@ -23,7 +24,8 @@ var adminTemplates embed.FS
 var adminStylesheet []byte
 
 func adminTemplate(files ...string) *template.Template {
-	return template.Must(template.ParseFS(adminTemplates, append([]string{"admin/layout.gohtml"}, files...)...))
+	layout := template.New("layout.gohtml").Funcs(adminTemplateFuncs)
+	return template.Must(layout.ParseFS(adminTemplates, append([]string{"admin/layout.gohtml"}, files...)...))
 }
 
 var (
@@ -38,21 +40,21 @@ var (
 
 type adminPageData struct {
 	ServiceName string
-	Available   bool
-	Sections    []adminSection
+	Available   bool           // Report storage is configured.
+	Pages       []adminSection // Pages about the server itself.
+	Sections    []adminSection // Report collections.
 	Section     adminSection
 	DetailPage  int
+	Now         time.Time
+	StartTime   time.Time
 }
 
 type adminSection struct {
 	collection storeCollection
+	Path       string
 	Name       string
 	ShortName  string
 	Count      int
-}
-
-func (s adminSection) Path() string {
-	return "/admin/" + string(s.collection)
 }
 
 // Related reports are client-supplied. Only link IDs with enabled detail views.
@@ -63,28 +65,33 @@ func (data adminPageData) RelatedPath(id string) string {
 	for _, section := range data.Sections {
 		if (section.collection == crashCollection && strings.HasPrefix(id, "cr-")) ||
 			(section.collection == feedbackCollection && strings.HasPrefix(id, "fb-")) {
-			return section.Path() + "/" + id
+			return section.Path + "/" + id
 		}
 	}
 	return ""
 }
 
 type adminServer struct {
+	lobby        *lobbyHandler
 	store        *reportStore
 	serviceName  string
+	pages        []adminSection
 	sections     []adminSection
 	usernameHash [32]byte
 	passwordHash [32]byte
 	mux          *http.ServeMux
 }
 
-func newAdminHandler(store *reportStore, username, password, serviceName string, features FeatureConfig) http.Handler {
+func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler {
 	admin := &adminServer{
-		store: store, usernameHash: sha256.Sum256([]byte(username)), passwordHash: sha256.Sum256([]byte(password)),
-		serviceName: serviceName, mux: http.NewServeMux(),
+		lobby: lobby, store: config.Store, serviceName: config.Game.Service.Name, mux: http.NewServeMux(),
+		usernameHash: sha256.Sum256([]byte(config.AdminUsername)), passwordHash: sha256.Sum256([]byte(config.AdminPassword)),
 	}
-	admin.mux.HandleFunc("GET /admin/{$}", admin.overview)
+	admin.registerPage("/admin/", "Overview", "Overview", admin.overview)
+	admin.registerPage("/admin/traffic", "Traffic", "Traffic", admin.traffic)
+	admin.registerPage("/admin/missing", "Missing URLs", "404s", admin.missing)
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
+	features := config.Game.Features
 	if features.CrashReports {
 		registerAdminSection[crashRecord](admin, crashCollection, "Crash reports", "Crashes", adminCrashTemplate, adminCrashDetailTemplate)
 	}
@@ -140,12 +147,25 @@ func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (admin *adminServer) pageData(section adminSection, page int) adminPageData {
 	return adminPageData{
 		ServiceName: admin.serviceName, Available: admin.store != nil,
-		Sections: admin.sections, Section: section, DetailPage: page,
+		Pages: admin.pages, Sections: admin.sections, Section: section, DetailPage: page,
+		Now: time.Now(), StartTime: serverStartTime,
 	}
 }
 
-func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request) {
-	data := admin.pageData(adminSection{}, 0)
+// registerPage adds a page about the server, rather than a report collection.
+func (admin *adminServer) registerPage(path, name, shortName string, serve func(http.ResponseWriter, *http.Request, adminPageData)) {
+	page := adminSection{Path: path, Name: name, ShortName: shortName}
+	admin.pages = append(admin.pages, page)
+	pattern := path
+	if strings.HasSuffix(path, "/") {
+		pattern += "{$}"
+	}
+	admin.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
+		serve(w, r, admin.pageData(page, 0))
+	})
+}
+
+func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, data adminPageData) {
 	if admin.store != nil {
 		data.Sections = slices.Clone(admin.sections)
 		for i := range data.Sections {
@@ -192,9 +212,9 @@ func adminPageNumber(r *http.Request) int {
 }
 
 func registerAdminSection[T any, P recordPointer[T]](admin *adminServer, collection storeCollection, name, shortName string, list, detail *template.Template) {
-	section := adminSection{collection: collection, Name: name, ShortName: shortName}
+	section := adminSection{collection: collection, Path: "/admin/" + string(collection), Name: name, ShortName: shortName}
 	admin.sections = append(admin.sections, section)
-	admin.mux.HandleFunc("GET "+section.Path(), func(w http.ResponseWriter, r *http.Request) {
+	admin.mux.HandleFunc("GET "+section.Path, func(w http.ResponseWriter, r *http.Request) {
 		page := adminPageNumber(r)
 		if page == 0 {
 			http.Error(w, "Invalid page number", http.StatusBadRequest)
@@ -228,7 +248,7 @@ func registerAdminSection[T any, P recordPointer[T]](admin *adminServer, collect
 	if detail == nil {
 		return
 	}
-	admin.mux.HandleFunc("GET "+section.Path()+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+	admin.mux.HandleFunc("GET "+section.Path+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if admin.store == nil {
 			http.NotFound(w, r)
 			return

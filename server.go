@@ -104,6 +104,8 @@ type serverMetrics struct {
 
 	activityMu sync.Mutex
 	activity   [activityBucketCount]activityBucket
+
+	traffic httpTraffic
 }
 
 func (m *serverMetrics) recordLobbyCreated() {
@@ -195,12 +197,7 @@ func (m *serverMetrics) snapshotRecentErrors() ([]recentError, []recentGameError
 }
 
 func (m *serverMetrics) activityIndex(start time.Time) int {
-	slot := start.Unix() / int64(activityBucketDuration/time.Second)
-	index := int(slot % activityBucketCount)
-	if index < 0 {
-		index += activityBucketCount
-	}
-	return index
+	return ringIndex(start, activityBucketDuration, activityBucketCount)
 }
 
 func (m *serverMetrics) activityBucketLocked(now time.Time) *activityBucket {
@@ -526,14 +523,22 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch {
 	case len(parts) == 4 && parts[2] == "lobbies":
+		nameRoute(w, apiPrefix+"/lobbies/{key}")
 		if h.allowMethods(w, r, http.MethodPut, http.MethodDelete) {
 			h.serveLobby(w, r, ip, parts[3])
 		}
 	case len(parts) == 4 && parts[2] == "matchmaking":
+		// Long polls wait on purpose, so they need response times of their own.
+		if r.Method == http.MethodPut && parseLongPollWait(r) > 0 {
+			nameRoute(w, apiPrefix+"/matchmaking/{ticket}?wait")
+		} else {
+			nameRoute(w, apiPrefix+"/matchmaking/{ticket}")
+		}
 		if h.allowMethods(w, r, http.MethodPut, http.MethodDelete) {
 			h.serveMatchmaking(w, r, ip, parts[3])
 		}
 	case len(parts) == 5 && parts[2] == "matchmaking" && parts[4] == "outcome" && h.Config.Features.MatchmakingReports:
+		nameRoute(w, apiPrefix+"/matchmaking/{ticket}/outcome")
 		if h.allowMethods(w, r, http.MethodPost) {
 			h.serveGameReport(w, r, parts[3])
 		}

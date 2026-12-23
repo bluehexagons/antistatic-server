@@ -24,6 +24,13 @@ type application struct {
 }
 
 func (app *application) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// ServeMux leaves its choice in the request. The lobby handler takes every
+	// path that nothing else does and names its own routes.
+	defer func() {
+		if r.Pattern != "" && r.Pattern != "/" {
+			nameRoute(w, r.Pattern)
+		}
+	}()
 	app.handler.ServeHTTP(w, r)
 }
 
@@ -121,7 +128,7 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 		mux.HandleFunc(apiPrefix+"/metrics/performance", postOnly(api.performance))
 	}
 	if config.AdminUsername != "" {
-		admin := newAdminHandler(config.Store, config.AdminUsername, config.AdminPassword, config.Game.Service.Name, config.Game.Features)
+		admin := newAdminHandler(config, lobby)
 		mux.Handle("/admin", admin)
 		mux.Handle("/admin/", admin)
 	}

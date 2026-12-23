@@ -1,0 +1,16 @@
+{{define "title"}}Missing URLs{{end}}
+{{define "content"}}
+  <p>Requests answered with 404 since {{template "exact-time" .StartTime}} UTC. Query strings are not recorded, and lobby keys and ticket IDs are replaced with <code>{key}</code> and <code>{ticket}</code>.</p>
+  {{if .Missing}}
+    <div class="summary">
+      <p>{{count (len .Missing)}} URLs{{if .Forgotten}} · {{count .Forgotten}} older ones dropped to stay within {{count .Limit}}{{end}}</p>
+      <nav class="choices" aria-label="Order">
+        <a href="?sort=count"{{if eq .Sort "count"}} aria-current="true"{{end}}>Most requested</a>
+        <a href="?sort=recent"{{if eq .Sort "recent"}} aria-current="true"{{end}}>Most recent</a>
+      </nav>
+    </div>
+    {{template "urls" .Missing}}
+  {{else}}
+    <p class="status">Nothing missing has been requested.</p>
+  {{end}}
+{{end}}

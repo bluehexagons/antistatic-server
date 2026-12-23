@@ -257,7 +257,7 @@ func main() {
 	defer rl.Stop()
 
 	lobby.Maintain()
-	err = serve(ctx, newHTTPHandler(mux, rl), mgr)
+	err = serve(ctx, newHTTPHandler(mux, rl, &lobby.Metrics.traffic), mgr)
 	lobby.Stop()
 	applicationHandler.Close()
 	if config.Store != nil {

@@ -1,0 +1,117 @@
+{{define "title"}}Traffic{{end}}
+{{define "content"}}
+  {{template "windows" .}}
+  <div class="cards figures">
+    <div class="card"><strong>Requests</strong><span>{{count .Total.Requests}}</span></div>
+    <div class="card"><strong>Error rate</strong><span>{{percent .Total.Errors .Total.Requests}}</span></div>
+    <div class="card"><strong>Server errors</strong><span>{{count .Total.ServerErrors}}</span></div>
+    <div class="card"><strong>Client errors</strong><span>{{count .Total.ClientErrors}}</span></div>
+    <div class="card"><strong>Not found</strong><span>{{count .Total.NotFound}}</span></div>
+    <div class="card"><strong>Rate limited</strong><span>{{count .Total.RateLimited}}</span></div>
+  </div>
+  <p>Successful health checks are left out here, so that monitoring does not hide the error rate.</p>
+  {{template "chart" .Requests}}
+  {{template "chart" .Errors}}
+  <details>
+    <summary>Show these numbers as a table</summary>
+    <div class="table" role="region" aria-label="Traffic over time" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{.Window.Period}} (UTC)</th>
+          <th scope="col" class="number">Requests</th>
+          <th scope="col" class="number">Error rate</th>
+          <th scope="col" class="number">4xx</th>
+          <th scope="col" class="number">5xx</th>
+        </tr></thead>
+        <tbody>
+          {{range .Buckets}}
+            <tr>
+              <td>{{$.Window.PeriodStart .Start}}</td>
+              <td class="number">{{count .Requests}}</td>
+              <td class="number">{{percent .Errors .Requests}}</td>
+              <td class="number">{{count .ClientErrors}}</td>
+              <td class="number">{{count .ServerErrors}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <h2>Since the server started</h2>
+  <p>Everything below counts from {{template "exact-time" .StartTime}} UTC, whichever time window is selected.</p>
+
+  <h3>Errors by cause</h3>
+  {{if .Causes}}
+    <p>Latest first.{{if .ForgottenCauses}} {{count .ForgottenCauses}} older causes were dropped.{{end}}</p>
+    <div class="table" role="region" aria-label="Errors by cause" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Last (UTC)</th>
+          <th scope="col">Status</th>
+          <th scope="col">Message</th>
+          <th scope="col">Route</th>
+          <th scope="col" class="number">Count</th>
+          <th scope="col">First (UTC)</th>
+        </tr></thead>
+        <tbody>
+          {{range .Causes}}
+            <tr>
+              <td>{{template "exact-time" .Last}}</td>
+              <td>{{.Key.Status}}</td>
+              <td class="subject">{{.Key.Message}}</td>
+              <td class="subject"><code>{{.Key.Method}} {{.Key.Route}}</code></td>
+              <td class="number">{{count .Count}}</td>
+              <td>{{template "exact-time" .First}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  {{else}}
+    <p class="status">No error responses.</p>
+  {{end}}
+
+  <h3>Most requested missing URLs</h3>
+  {{if .Missing}}
+    {{template "urls" .Missing}}
+    <p><a href="/admin/missing">See all {{count .MissingCount}} missing URLs</a></p>
+  {{else}}
+    <p class="status">Nothing missing has been requested.</p>
+  {{end}}
+
+  <h3>Routes</h3>
+  <p>Response times are the limits that half and 95% of the responses stayed within. Requests with <code>?wait</code> are long polls, which stay open for up to 10 seconds on purpose.</p>
+  {{if .Routes}}
+    <div class="table" role="region" aria-label="Routes" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Route</th>
+          <th scope="col" class="number">Requests</th>
+          <th scope="col" class="number">Error rate</th>
+          <th scope="col" class="number">4xx</th>
+          <th scope="col" class="number">5xx</th>
+          <th scope="col" class="number">Half within</th>
+          <th scope="col" class="number">95% within</th>
+          <th scope="col" class="number">Slowest</th>
+        </tr></thead>
+        <tbody>
+          {{range .Routes}}
+            <tr>
+              <td class="subject"><code>{{.Method}} {{.Route}}</code></td>
+              <td class="number">{{count .Requests}}</td>
+              <td class="number">{{percent .Errors .Requests}}</td>
+              <td class="number">{{count .ClientErrors}}</td>
+              <td class="number">{{count .ServerErrors}}</td>
+              <td class="number">{{.Median}}</td>
+              <td class="number">{{.P95}}</td>
+              <td class="number">{{duration .Slowest}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  {{else}}
+    <p class="status">No requests yet.</p>
+  {{end}}
+{{end}}

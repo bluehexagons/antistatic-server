@@ -1,0 +1,30 @@
+{{define "chart"}}
+  <figure class="chart">
+    <figcaption>
+      <strong>{{.Title}}</strong>
+      {{if gt (len .Series) 1}}
+        <ul class="legend">{{range .Series}}<li><svg aria-hidden="true"><rect class="{{.Class}}" width="100%" height="100%" rx="2"/></svg>{{.Name}}</li>{{end}}</ul>
+      {{end}}
+    </figcaption>
+    <div class="plot">
+      <svg class="scale" aria-hidden="true">
+        <text x="100%" y="{{.ScaleTop}}%">{{.Top}}</text>
+        <text x="100%" y="{{.ScaleAt}}%">{{.Half}}</text>
+        <text x="100%" y="100%">0</text>
+      </svg>
+      <svg class="columns" role="img" aria-label="{{.Title}} over time. The table below has the same numbers.">
+        <line x1="0" x2="100%" y1="{{.ScaleTop}}%" y2="{{.ScaleTop}}%"/>
+        <line x1="0" x2="100%" y1="{{.ScaleAt}}%" y2="{{.ScaleAt}}%"/>
+        {{range $column := .Columns}}
+          <g>
+            <title>{{.Label}}{{range $i, $value := .Values}} · {{(index $.Series $i).Name}}: {{count $value}}{{end}}</title>
+            <rect class="target" x="{{.X}}%" y="0" width="{{.Slot}}%" height="100%"/>
+            {{range .Bars}}<rect class="{{.Class}}" x="{{.X}}%" y="{{.Y}}%" width="{{.Width}}%" height="{{.Height}}%"/>{{end}}
+          </g>
+        {{end}}
+        <line class="base" x1="0" x2="100%" y1="100%" y2="100%"/>
+      </svg>
+      <div class="span"><span>{{.From}}</span><span>{{.Middle}}</span><span>{{.To}}</span></div>
+    </div>
+  </figure>
+{{end}}

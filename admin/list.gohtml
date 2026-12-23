@@ -1,6 +1,8 @@
 {{define "title"}}{{.Section.Name}}{{end}}
 {{define "content"}}
-  {{if .Rows}}
+  {{if not .Available}}
+    {{template "no-storage"}}
+  {{else if .Rows}}
     <div class="summary">
       <p>{{.First}}{{if ne .First .Last}}–{{.Last}}{{end}} of {{.Total}} retained · Newest first</p>
       {{template "pages" .}}

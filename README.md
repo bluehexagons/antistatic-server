@@ -26,7 +26,7 @@ Built on [bluehexagons/gomoose](https://github.com/bluehexagons/gomoose)
 - Docker support
 - JSON and HTML health views with privacy-preserving lobby and matchmaking statistics
 - Privacy-bounded crash, feedback, gameplay, performance, and netplay report storage
-- TLS-only authenticated report administration
+- TLS-only authenticated administration with traffic, error and report views
 
 ## Basic use
 
@@ -145,6 +145,8 @@ To keep memory and CPU bounded under abusive traffic, the server enforces fixed 
 | Queue pools with statistics               | 10,000    |
 | Report collection file                    | 64 MiB    |
 | Retained records per collection           | 10,000    |
+| Missing URLs listed for the operator      | 500       |
+| Error causes listed for the operator      | 200       |
 
 Each client may send 120 requests at once, refilling at 60 per minute, and 120
 STUN requests, refilling at 300 per minute. Report endpoints have an additional
@@ -445,9 +447,10 @@ A full queue drops that persistence attempt, and already-persisted IDs are not
 written twice. Ordinary shutdown drains records that were accepted into the
 queue before closing the store.
 
-The dependency-free admin UI is under `/admin/` and includes only the views
-enabled by the game profile. Select a collection to browse retained records
-in groups of 500, newest first. Times are shown in 15-minute UTC buckets.
+The dependency-free admin UI is under `/admin/`. Its
+[server pages](#admin-server-pages) are always available. Report collections appear
+only when the game profile enables them. Select a collection to browse retained
+records in groups of 500, newest first. Times are shown in 15-minute UTC buckets.
 Crash and feedback details link back to the page containing that record.
 Feedback can link to related crash or feedback reports when their views
 are enabled. A link to a report that has expired returns 404.
@@ -476,6 +479,24 @@ Lobby and matchmaking ownership uses `Authorization: Bearer <token>`. The
 first successful `PUT` returns a `token`; clients send it when refreshing,
 deleting, or reporting on the same member or ticket. Tokens should not be
 logged or shared. Coordination responses use `Cache-Control: no-store`.
+
+### Admin server pages
+
+These pages work without `ANTISTATIC_DATA_DIR`. Their data is in memory, so it
+starts over with the process, and every time is in UTC.
+
+- **Traffic** shows requests, the error rate and 4xx and 5xx responses over the
+  last hour, 24 hours or 14 days. Since startup, it also lists errors by cause
+  with their messages, and the response times and error rate of each route.
+  Successful health checks count toward their route but not toward the rates
+  and charts, where frequent monitoring would hide errors.
+- **404s** lists the missing URLs that were requested, by count or latest
+  first. It leaves out query strings and shows lobby keys and ticket IDs as
+  `{key}` and `{ticket}`. When the list is full, a new URL replaces the one that
+  has gone longest without a request.
+
+None of this includes client addresses or user agents. Requests to the separate
+port 80 listener that `-autocert` opens with `-nohttp` are not counted.
 
 ### Health Endpoint Response
 
