@@ -1,7 +1,7 @@
 {{define "filter"}}
   <form class="filter" role="search" action="{{.Query.Path}}">
     {{range $name, $value := .Query.Kept}}<input type="hidden" name="{{$name}}" value="{{$value}}">{{end}}
-    <input type="search" name="q" value="{{.Query.Filter}}" maxlength="100" placeholder="Filter" aria-label="Filter {{.Section.Name}}">
+    <input type="search" name="q" value="{{.Query.Filter}}" maxlength="300" placeholder="Filter" aria-label="Filter {{.Section.Name}}">
     <button type="submit">Filter</button>
   </form>
 {{end}}

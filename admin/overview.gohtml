@@ -36,9 +36,21 @@
       {{if not .Available}}
         {{template "no-storage"}}
       {{else if .Sections}}
-        <dl class="facts">
-          {{range .Sections}}<div><dt><a href="{{.Path}}">{{.Name}}</a></dt><dd>{{if .Unreadable}}Unreadable{{else}}{{count .Count}}{{end}}</dd></div>{{end}}
-        </dl>
+        <table class="bars names">
+          <thead><tr>
+            <th scope="col">Collection</th>
+            <th scope="col" class="number">24 hours</th>
+            <th scope="col" class="number">All</th>
+          </tr></thead>
+          <tbody>
+            {{range .Sections}}
+              <tr>
+                <td><a href="{{.Path}}">{{.Name}}</a></td>
+                {{if .Unreadable}}<td class="number" colspan="2">Unreadable</td>{{else}}<td class="number">{{count .Recent}}</td><td class="number">{{count .Count}}</td>{{end}}
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
       {{else}}
         <p class="empty">No report collections are enabled in this game profile.</p>
       {{end}}

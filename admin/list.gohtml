@@ -1,6 +1,6 @@
 {{define "title"}}{{.Section.Name}}{{end}}
 {{define "about"}}<p>Newest first, in 15-minute UTC steps.</p>{{end}}
-{{define "controls"}}{{if .Available}}{{template "filter" .}}{{end}}{{end}}
+{{define "controls"}}{{if .Available}}{{template "choice" .View}}{{template "filter" .}}{{end}}{{end}}
 {{define "nothing"}}No records retained in this collection.{{end}}
 {{define "content"}}
   {{if not .Available}}

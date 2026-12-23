@@ -207,7 +207,7 @@ func TestFullCollectionsDropTheirOldestRecords(t *testing.T) {
 						t.Fatalf("record %d of %d = %s, want the unbroken latest run at %s", j, len(records), record.EventID, want)
 					}
 				}
-				if count, err := store.count(crashCollection); err != nil || count != len(records) || store.counts[crashCollection] != count || len(store.dedupe[crashCollection]) != count {
+				if count, _, err := store.count(crashCollection, time.Time{}); err != nil || count != len(records) || store.counts[crashCollection] != count || len(store.dedupe[crashCollection]) != count {
 					t.Fatalf("store tracks %d records and %d retries, %v, for %d on disk", store.counts[crashCollection], len(store.dedupe[crashCollection]), err, len(records))
 				}
 			}
@@ -353,7 +353,7 @@ func TestCompactionExpiresRecordsDatedInTheFuture(t *testing.T) {
 		if err := store.Compact(clock); err != nil {
 			t.Fatal(err)
 		}
-		if count, err := store.count(crashCollection); err != nil || count != test.want {
+		if count, _, err := store.count(crashCollection, time.Time{}); err != nil || count != test.want {
 			t.Fatalf("%d records left after %v, %v, want %d", count, test.age, err, test.want)
 		}
 	}
@@ -874,7 +874,7 @@ func TestReportCountBeforeCompactionAppliesRecordLimit(t *testing.T) {
 	if err := os.WriteFile(store.collectionPath(crashCollection), []byte(strings.Repeat(line, 3)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if count, err := store.count(crashCollection); err != nil || count != 2 {
+	if count, _, err := store.count(crashCollection, time.Time{}); err != nil || count != 2 {
 		t.Fatalf("retained count = %d, %v, want 2", count, err)
 	}
 }

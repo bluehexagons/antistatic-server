@@ -17,6 +17,7 @@
   --bad-soft: #fce5e3;
   /* Chart colors, checked for contrast and color blindness on each surface. */
   --blue: #257de0;
+  --blue-soft: #dceafb;
   --amber: #c98500;
   --red: #c92a2a;
   /* The navigation has the colors of the landing page in either scheme. */
@@ -48,6 +49,7 @@
     --bad: #ff9a92;
     --bad-soft: #45201e;
     --blue: #338ced;
+    --blue-soft: #1d3650;
     --amber: #d28e05;
     --red: #dc3c3d;
     --shadow: #000000a6;
@@ -531,10 +533,6 @@ time,
   color: var(--muted);
 }
 
-.facts dt a {
-  color: var(--link);
-}
-
 .facts dd {
   flex: none;
   max-width: 65%;
@@ -590,6 +588,75 @@ time,
 .tag.bad {
   background: var(--bad-soft);
   color: var(--bad);
+}
+
+/* Breakdowns: values with their share drawn behind them. */
+
+.breakdowns {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--gap);
+}
+
+.breakdowns header,
+.breakdowns li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+
+.breakdowns header {
+  margin-bottom: 0.375rem;
+}
+
+.breakdowns li {
+  position: relative;
+  margin-bottom: 2px;
+  padding: 0.125rem 0.375rem;
+}
+
+.breakdowns svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--blue-soft);
+}
+
+.breakdowns :is(h2, a, b) {
+  position: relative;
+  flex: 1;
+}
+
+.breakdowns :is(a, b) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 48.0625rem) {
+  .double {
+    grid-column: span 2;
+  }
+}
+
+.breakdowns span {
+  position: relative;
+  min-width: 2.25rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.breakdowns header span {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.breakdowns span:nth-of-type(2) {
+  min-width: 3.75rem;
+}
+
+.breakdowns summary {
+  padding: 0.125rem 0.375rem;
 }
 
 /* Tables */
@@ -839,6 +906,10 @@ figcaption {
   --plot: clamp(8.5rem, 100vh - 35.5rem, 18rem);
 }
 
+.low {
+  --plot: clamp(6rem, 18vh, 12rem);
+}
+
 .tall {
   --plot: clamp(12rem, 45vh, 26rem);
 }
@@ -1024,8 +1095,28 @@ g:hover .target {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  .figures:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .figures > div {
     padding: 0.5rem 0.625rem;
+  }
+
+  /* Breakdowns stand side by side, with the next one in sight. */
+  .breakdowns {
+    grid-auto-columns: min(17rem, 80%);
+    grid-auto-flow: column;
+    grid-template-columns: none;
+    margin: 0 -0.875rem;
+    padding: 0 0.875rem;
+    overflow-x: auto;
+    scroll-padding: 0.875rem;
+    scroll-snap-type: x proximity;
+  }
+
+  .breakdowns > * {
+    scroll-snap-align: start;
   }
 
   .figures dt {

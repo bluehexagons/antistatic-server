@@ -76,7 +76,7 @@ func TestAdminPagesWorkWithoutData(t *testing.T) {
 		t.Fatalf("navigation has %d pages, want 16: %s", len(links), home)
 	}
 	for _, link := range links {
-		for _, target := range []string{link[1], link[1] + "?view=table"} {
+		for _, target := range []string{link[1], link[1] + "?refresh=30"} {
 			page := adminPage(handler, target)
 			body := page.Body.String()
 			if page.Code != http.StatusOK || !strings.Contains(body, `href="`+link[1]+`" aria-current="page"`) || strings.Count(body, "<h1>") != 1 {

@@ -248,7 +248,7 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 	}
 	admin := newTestAdmin(store, DefaultConfig().Features)
 	recorder := httptest.NewRecorder()
-	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/crash", "operator", "password", true))
+	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/crash?view=list", "operator", "password", true))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("crash list status = %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -259,24 +259,25 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 	if rows := strings.Count(body, "<tr>") - 1; rows != maxAdminRows {
 		t.Fatalf("rendered crash rows = %d, want %d", rows, maxAdminRows)
 	}
-	if !strings.Contains(body, `rel="next" href="/admin/crash?page=2"`) || !strings.Contains(body, fmt.Sprintf("1–%d of %d<", maxAdminRows, maxAdminRows+1)) {
+	if !strings.Contains(body, `rel="next" href="/admin/crash?page=2&amp;view=list"`) || !strings.Contains(body, fmt.Sprintf("1–%d of %d<", maxAdminRows, maxAdminRows+1)) {
 		t.Error("first page does not lead to older records")
 	}
 	older := httptest.NewRecorder()
-	admin.ServeHTTP(older, adminRequest(http.MethodGet, "/admin/crash?page=2", "operator", "password", true))
+	admin.ServeHTTP(older, adminRequest(http.MethodGet, "/admin/crash?page=2&view=list", "operator", "password", true))
 	body = older.Body.String()
 	if older.Code != http.StatusOK || !strings.Contains(body, firstID) || strings.Contains(body, lastID) ||
-		strings.Count(body, "<tr>") != 2 || !strings.Contains(body, `href="/admin/crash?page=1"`) || strings.Contains(body, `rel="next"`) {
+		strings.Count(body, "<tr>") != 2 || !strings.Contains(body, `href="/admin/crash?page=1&amp;view=list"`) || strings.Contains(body, `rel="next"`) {
 		t.Fatalf("unexpected last page: %d %s", older.Code, body)
 	}
 	detail := httptest.NewRecorder()
 	admin.ServeHTTP(detail, adminRequest(http.MethodGet, "/admin/crash/"+firstID, "operator", "password", true))
-	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `href="/admin/crash?page=2"`) {
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `href="/admin/crash?page=2&amp;view=list"`) {
 		t.Fatalf("missing return link on detail page: %d %s", detail.Code, detail.Body.String())
 	}
 	overview := httptest.NewRecorder()
 	admin.ServeHTTP(overview, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
-	if overview.Code != http.StatusOK || !strings.Contains(overview.Body.String(), fmt.Sprintf("Crash reports</a></dt><dd>%d<", maxAdminRows+1)) {
+	if overview.Code != http.StatusOK || !strings.Contains(overview.Body.String(), fmt.Sprintf(`Crash reports</a></td>
+                <td class="number">%d</td><td class="number">%d<`, maxAdminRows+1, maxAdminRows+1)) {
 		t.Fatalf("overview did not report full streaming count: %d %s", overview.Code, overview.Body.String())
 	}
 }
@@ -296,7 +297,8 @@ func TestAdminOverviewCountsEachCollection(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
 	for i, name := range []string{"Crash reports", "Feedback", "Gameplay samples", "Performance samples", "Netplay reports"} {
-		if want := fmt.Sprintf("%s</a></dt><dd>%d<", name, i+1); !strings.Contains(recorder.Body.String(), want) {
+		if want := fmt.Sprintf(`%s</a></td>
+                <td class="number">%d</td><td class="number">%d<`, name, i+1, i+1); !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("overview is missing %q: %d %s", want, recorder.Code, recorder.Body.String())
 		}
 	}
@@ -335,8 +337,8 @@ func TestAdminRendersGameplayPerformanceAndNetplayRecords(t *testing.T) {
 		target string
 		want   string
 	}{
-		{target: "/admin/gameplay", want: "carbon / silicon"},
-		{target: "/admin/performance", want: "vulkan / amd"},
+		{target: "/admin/gameplay?view=list", want: "carbon / silicon"},
+		{target: "/admin/performance?view=list", want: "vulkan / amd"},
 		{target: "/admin/netplay", want: "match_connected"},
 	} {
 		recorder := httptest.NewRecorder()
@@ -427,11 +429,11 @@ func TestAdminEmptyAndInvalidPages(t *testing.T) {
 		"page=2": 303, "page=2147483647": 303, "q=1&q=2": 400, "q=" + strings.Repeat("x", maxAdminFilterLength+1): 400,
 	} {
 		rec := httptest.NewRecorder()
-		admin.ServeHTTP(rec, adminRequest(http.MethodGet, "/admin/crash?"+query, "operator", "password", true))
+		admin.ServeHTTP(rec, adminRequest(http.MethodGet, "/admin/crash?view=list&"+query, "operator", "password", true))
 		if rec.Code != want {
 			t.Errorf("%s status = %d, want %d", query, rec.Code, want)
 		}
-		if location := rec.Header().Get("Location"); want == http.StatusSeeOther && location != "/admin/crash?page=1" {
+		if location := rec.Header().Get("Location"); want == http.StatusSeeOther && location != "/admin/crash?page=1&view=list" {
 			t.Errorf("%s leads to %q, want the last page", query, location)
 		}
 	}
@@ -524,11 +526,11 @@ func TestAdminErrorsKeepTheNavigation(t *testing.T) {
 		status        int
 		message, link string
 	}{
-		"/admin/unknown":             {http.StatusNotFound, "Page not found", `href="/admin/">Open the overview`},
-		"/admin/crash/cr-expired":    {http.StatusNotFound, "Report not found", `href="/admin/crash">See the retained ones`},
-		"/admin/errors?status=<b>":   {http.StatusBadRequest, "Invalid status", `href="/admin/errors">Open Errors from the start`},
-		"/admin/crash?page=0":        {http.StatusBadRequest, "Invalid page number", `href="/admin/crash">Open Crash reports from the start`},
-		"/admin/traffic?refresh=0.1": {http.StatusBadRequest, "Invalid refresh", `href="/admin/traffic">Open Requests from the start`},
+		"/admin/unknown":                {http.StatusNotFound, "Page not found", `href="/admin/">Open the overview`},
+		"/admin/crash/cr-expired":       {http.StatusNotFound, "Report not found", `href="/admin/crash?view=list">See the retained ones`},
+		"/admin/errors?status=<b>":      {http.StatusBadRequest, "Invalid status", `href="/admin/errors">Open Errors from the start`},
+		"/admin/crash?view=list&page=0": {http.StatusBadRequest, "Invalid page number", `href="/admin/crash">Open Crash reports from the start`},
+		"/admin/traffic?refresh=0.1":    {http.StatusBadRequest, "Invalid refresh", `href="/admin/traffic">Open Requests from the start`},
 	} {
 		page := adminPage(handler, strings.NewReplacer("<", "%3C", ">", "%3E").Replace(target))
 		body := page.Body.String()

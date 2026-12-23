@@ -118,7 +118,7 @@ func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, page 
 		for i := range data.Sections {
 			section := &data.Sections[i]
 			var err error
-			if section.Count, err = admin.store.count(section.collection); err != nil {
+			if section.Count, section.Recent, err = admin.store.count(section.collection, page.Now.Add(-24*time.Hour)); err != nil {
 				slog.Error("Stored reports could not be read", "error", err)
 				section.Unreadable = true
 				data.Notices = append(data.Notices, adminNotice{section.Name + " can't be read.", "/admin/log?level=problems", "See the log"})

@@ -82,7 +82,7 @@ conspicuous files:
 - `antistatic_reports.go` owns the game-specific gameplay metric schema,
   validation, and ingestion handler.
 - `admin/antistatic_gameplay.gohtml` defines the retained gameplay columns, and
-  `antistatic_admin.go` the text that their filter searches.
+  `antistatic_admin.go` the fields that their summary and filter use.
 - `antistatic_public.go` owns the landing page's branding and links, and the icon
   that the admin pages also show.
 - `antistatic_accounts.go` owns account-backed quick play.
@@ -452,10 +452,13 @@ queue before closing the store.
 
 The dependency-free admin UI is under `/admin/`. Its
 [server pages](#admin-server-pages) are always available. Report collections appear
-only when the game profile enables them. Select a collection to browse and filter
-retained records in groups of 50, newest first. Times are shown in 15-minute UTC
-buckets. Crash and feedback details lead to the next newer and older report, and
-back to the page containing that record. Feedback can link to related crash or
+only when the game profile enables them. Each has a summary, with the reports over
+time and how many share a version, platform, crash reason or other value. The
+summary also shows the median frame time of performance samples and how many of the gameplay
+samples with a winner or a draw were won. Choosing a value narrows the summary down to it.
+The list has the retained records in groups of 50, newest first. Times are shown
+in 15-minute UTC buckets. Crash and feedback details lead to the next newer and
+older report, and back to the page containing that record. Feedback can link to related crash or
 feedback reports when their views are enabled. A link to a report that has
 expired returns 404.
 
@@ -493,7 +496,7 @@ starts over with the process, and every time is in UTC.
   [in-memory limits](#operational-limits) that are at least 80% full and report
   collections that can't be read. Below are the current searches and lobbies,
   match and error rates, the last 24 hours as charts, the latest warnings and
-  errors, and the size of each report collection.
+  errors, and how many reports each collection has and got in the last 24 hours.
 - **Health** shows how much of each in-memory limit is in use and the totals that
   `/health` counts.
 - **Log** has the latest 250 routine messages and the latest 250 warnings and
@@ -519,7 +522,9 @@ starts over with the process, and every time is in UTC.
   events. Hours with few players are not hidden as they are on `/health`.
 
 Charts have a table view with the same numbers. The filter of a list finds the
-entries that contain every given word. Filters, time windows and other choices
+entries that contain every given word, or `"several words"` in quotes. For
+reports, a field can have an exact value, as in `version:0.10.8 platform:linux`;
+choosing values in a summary shows the names of the fields. Filters, time windows and other choices
 are part of the address, so a view can be bookmarked. The pages use no scripts.
 They show the state from when they were loaded, and can load themselves again
 every 30 seconds.

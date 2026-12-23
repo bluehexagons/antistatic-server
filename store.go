@@ -877,13 +877,18 @@ func (s *reportStore) netplay() ([]netplayRecord, error) {
 	return readRecords[netplayRecord](s, netplayCollection)
 }
 
-// count returns how many records of a collection are retained.
-func (s *reportStore) count(collection storeCollection) (int, error) {
+// count returns how many records of a collection are retained, and how many of
+// them are from since or later.
+func (s *reportStore) count(collection storeCollection, since time.Time) (total, recent int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	count := 0
-	err := scanRecordsLocked(s, collection, s.now(), func(recordHeader, int) { count++ })
+	err = scanRecordsLocked(s, collection, s.now(), func(record recordHeader, _ int) {
+		total++
+		if !record.ServerTime.Before(since) {
+			recent++
+		}
+	})
 	// A restored file can exceed the record limit until compaction succeeds.
 	// The overview must apply the same cap as readRecordsLocked.
-	return min(count, s.limits.records), err
+	return min(total, s.limits.records), min(recent, s.limits.records), err
 }

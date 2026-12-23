@@ -12,7 +12,7 @@ import (
 
 const (
 	maxAdminRows         = 50
-	maxAdminFilterLength = 100 // The filter box in listing.gohtml has the same limit.
+	maxAdminFilterLength = 300 // The filter box in listing.gohtml has the same limit.
 )
 
 // adminQuery is the query string of an admin page. A page asks it for each
@@ -159,19 +159,6 @@ func (q *adminQuery) Kept() map[string]string {
 	return kept
 }
 
-// filterRows keeps the rows whose text has every word of the filter. It reuses
-// the given slice.
-func filterRows[T any](rows []T, filter string, text func(T) []string) []T {
-	words := strings.Fields(strings.ToLower(filter))
-	if len(words) == 0 {
-		return rows
-	}
-	return slices.DeleteFunc(rows, func(row T) bool {
-		all := strings.ToLower(strings.Join(text(row), "\n"))
-		return slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(all, word) })
-	})
-}
-
 // adminRows is one page of a list.
 type adminRows[T any] struct {
 	Rows               []T
@@ -191,14 +178,14 @@ func (r adminRows[T]) Next() int     { return r.Page + 1 }
 // request itself and returns false if there is nothing to show. A list shrinks
 // when records expire or the server restarts, so a page that no longer exists
 // leads to the last one.
-func listPage[T any](w http.ResponseWriter, r *http.Request, data adminPageData, rows []T, text func(T) []string) (adminRows[T], bool) {
+func listPage[T any](w http.ResponseWriter, r *http.Request, data adminPageData, rows []T, text func(T) []string, fields ...adminField[T]) (adminRows[T], bool) {
 	query := data.Query
 	query.readFilter()
 	page := query.page()
 	if data.refused(w) {
 		return adminRows[T]{}, false
 	}
-	rows = filterRows(rows, query.Filter, text)
+	rows = filterRows(rows, query.Filter, text, fields)
 	list := adminRows[T]{Total: len(rows), Page: page, Pages: max(1, (len(rows)+maxAdminRows-1)/maxAdminRows), query: query}
 	if page > list.Pages {
 		http.Redirect(w, r, list.PageLink(list.Pages), http.StatusSeeOther)

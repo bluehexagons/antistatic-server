@@ -6,10 +6,8 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
-	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -28,15 +26,7 @@ func adminTemplate(files ...string) *template.Template {
 	return template.Must(layout.ParseFS(adminTemplates, append([]string{"admin/layout.gohtml"}, files...)...))
 }
 
-var (
-	adminCrashTemplate          = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/crash.gohtml")
-	adminCrashDetailTemplate    = adminTemplate("admin/detail.gohtml", "admin/crash_detail.gohtml")
-	adminFeedbackTemplate       = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/feedback.gohtml")
-	adminFeedbackDetailTemplate = adminTemplate("admin/detail.gohtml", "admin/feedback_detail.gohtml")
-	adminPerformanceTemplate    = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/performance.gohtml")
-	adminProblemTemplate        = adminTemplate("admin/problem.gohtml")
-	adminNetplayTemplate        = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/netplay.gohtml")
-)
+var adminProblemTemplate = adminTemplate("admin/problem.gohtml")
 
 type adminPageData struct {
 	ServiceName string
@@ -63,6 +53,7 @@ type adminSection struct {
 	Name       string
 	ShortName  string // For the navigation.
 	Count      int
+	Recent     int // In the last 24 hours.
 	Unreadable bool
 }
 
@@ -78,7 +69,7 @@ func (data adminPageData) RelatedPath(id string) string {
 			section.collection == feedbackCollection && strings.HasPrefix(id, "fb-"):
 			return section.Path + "/" + id
 		case section.collection == netplayCollection && strings.HasPrefix(id, "nr-"):
-			return section.Path + "?q=" + id // These have no page of their own.
+			return section.Path + "?view=list&q=" + id // These have no page of their own.
 		}
 	}
 	return ""
@@ -118,19 +109,19 @@ func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	features := config.Game.Features
 	if features.CrashReports {
-		registerAdminSection[crashRecord](admin, crashCollection, "Crash reports", "Crashes", crashRecord.filterText, adminCrashTemplate, adminCrashDetailTemplate)
+		registerAdminCollection(admin, adminCrashes)
 	}
 	if features.FeedbackReports {
-		registerAdminSection[feedbackRecord](admin, feedbackCollection, "Feedback", "Feedback", feedbackRecord.filterText, adminFeedbackTemplate, adminFeedbackDetailTemplate)
+		registerAdminCollection(admin, adminFeedback)
 	}
 	if features.GameplayMetrics {
-		registerAdminSection[gameplayRecord](admin, gameplayCollection, "Gameplay samples", "Gameplay", gameplayRecord.filterText, adminGameplayTemplate, nil)
+		registerAdminCollection(admin, adminGameplay)
 	}
 	if features.PerformanceMetrics {
-		registerAdminSection[performanceRecord](admin, performanceCollection, "Performance samples", "Performance", performanceRecord.filterText, adminPerformanceTemplate, nil)
+		registerAdminCollection(admin, adminPerformance)
 	}
 	if features.MatchmakingReports {
-		registerAdminSection[netplayRecord](admin, netplayCollection, "Netplay reports", "Netplay", netplayRecord.filterText, adminNetplayTemplate, nil)
+		registerAdminCollection(admin, adminNetplay)
 	}
 	return admin
 }
@@ -217,93 +208,4 @@ func (admin *adminServer) style(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
 	_, _ = w.Write(adminStylesheet)
-}
-
-func registerAdminSection[T any, P recordPointer[T]](
-	admin *adminServer, collection storeCollection, name, shortName string, text func(T) []string, list, detail *template.Template,
-) {
-	section := adminSection{collection: collection, Path: "/admin/" + string(collection), Name: name, ShortName: shortName}
-	admin.sections = append(admin.sections, section)
-	admin.addToNavigation("Reports", section)
-	admin.mux.HandleFunc("GET "+section.Path, func(w http.ResponseWriter, r *http.Request) {
-		page := admin.pageData(r, section)
-		var records []T
-		if admin.store != nil {
-			var err error
-			if records, err = readRecords[T, P](admin.store, collection); err != nil {
-				page.failRead(w, err)
-				return
-			}
-		}
-		slices.Reverse(records)
-		rows, ok := listPage(w, r, page, records, text)
-		if !ok {
-			return
-		}
-		writeHTML(w, list, struct {
-			adminPageData
-			List adminRows[T]
-		}{page, rows})
-	})
-	if detail == nil {
-		return
-	}
-	admin.mux.HandleFunc("GET "+section.Path+"/{id}", func(w http.ResponseWriter, r *http.Request) {
-		page := admin.pageData(r, section)
-		page.Back = section.Path
-		var records []T
-		if admin.store != nil {
-			var err error
-			if records, err = readRecords[T, P](admin.store, collection); err != nil {
-				page.failRead(w, err)
-				return
-			}
-		}
-		slices.Reverse(records)
-		path := func(i int) string {
-			if i < 0 || i >= len(records) {
-				return ""
-			}
-			return section.Path + "/" + P(&records[i]).header().ID
-		}
-		for i := range records {
-			if P(&records[i]).header().ID != r.PathValue("id") {
-				continue
-			}
-			if number := i/maxAdminRows + 1; number > 1 {
-				page.Back += "?page=" + strconv.Itoa(number)
-			}
-			writeHTML(w, detail, struct {
-				adminPageData
-				Record       T
-				Newer, Older string
-			}{page, records[i], path(i - 1), path(i + 1)})
-			return
-		}
-		page.fail(w, http.StatusNotFound, "Report not found")
-	})
-}
-
-// The filter of a list searches these texts, which include what is only shown
-// on the page of a single report.
-
-func (r crashRecord) filterText() []string {
-	return append([]string{r.ID, r.AppVersion, r.Platform, r.Arch, r.ReasonCode}, r.Symbols...)
-}
-
-func (r feedbackRecord) filterText() []string {
-	return []string{r.ID, r.AppVersion, r.Category, r.Subject, r.Body, r.RelatedReportID}
-}
-
-func (r performanceRecord) filterText() []string {
-	return []string{r.AppVersion, r.Platform, r.Arch, r.RendererFamily, r.GPUVendor, r.MemoryGiBBucket, r.CPUCoresBucket, r.ResolutionBucket}
-}
-
-func (r netplayRecord) filterText() []string {
-	return []string{r.ID, r.AppVersion, r.Event}
-}
-
-func (page adminPageData) failRead(w http.ResponseWriter, err error) {
-	slog.Error("Stored reports could not be read", "error", err)
-	page.fail(w, http.StatusServiceUnavailable, "Report storage unavailable")
 }

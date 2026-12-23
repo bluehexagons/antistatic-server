@@ -1,0 +1,44 @@
+{{define "title"}}{{.Section.Name}}{{end}}
+{{define "about"}}<p>Choose a value to see only the reports that have it.</p>{{end}}
+{{define "controls"}}{{if .Available}}{{template "choice" .View}}{{template "filter" .}}{{end}}{{end}}
+{{define "nothing"}}No records retained in this collection.{{end}}
+{{define "content"}}
+  {{if not .Available}}
+    {{template "no-storage"}}
+  {{else if .Total}}
+    <dl class="figures">
+      <div><dt>{{if .Query.Filter}}Matching reports{{else}}Reports{{end}}</dt><dd>{{count .Total}}</dd></div>
+      <div><dt>Last 24 hours</dt><dd>{{count .Day}}</dd></div>
+      <div><dt>Last 7 days</dt><dd>{{count .Week}}</dd></div>
+      {{if .Measure}}<div><dt>{{.Measure}}</dt><dd>{{.Measured}}</dd></div>{{end}}
+    </dl>
+    {{if .Query.Filter}}<p>Only what matches <code>{{.Query.Filter}}</code> is counted. <a href="{{.Query.With "q" ""}}">Clear the filter</a></p>{{end}}
+    <div class="low">{{template "chart" .Chart}}</div>
+    <div class="breakdowns">
+      {{range .Breakdowns}}
+        <section class="panel{{if .Wide}} double{{end}}">
+          <header><h2>{{.Name}}</h2>{{if .Measure}}<span>Reports</span><span>{{.Measure}}</span>{{end}}</header>
+          <ul>{{range .Top}}{{template "share" .}}{{end}}</ul>
+          {{with .Rest}}
+            <details>
+              <summary>{{len .}} more</summary>
+              <ul>{{range .}}{{template "share" .}}{{end}}</ul>
+            </details>
+          {{end}}
+          {{with .Hidden}}<p class="note">{{count .}} rarer values are left out.</p>{{end}}
+        </section>
+      {{end}}
+    </div>
+  {{else}}
+    {{template "no-rows" .}}
+  {{end}}
+{{end}}
+
+{{define "share"}}
+  <li>
+    <svg aria-hidden="true"><rect width="{{.Width}}%" height="100%" rx="2"/></svg>
+    {{if .Link}}<a href="{{.Link}}">{{.Value}}</a>{{else}}<b>{{.Value}}</b>{{end}}
+    <span>{{count .Count}}</span>
+    {{with .Measured}}<span>{{.}}</span>{{end}}
+  </li>
+{{end}}
