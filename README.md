@@ -490,6 +490,12 @@ starts over with the process, and every time is in UTC.
   with their messages, and the response times and error rate of each route.
   Successful health checks count toward their route but not toward the rates
   and charts, where frequent monitoring would hide errors.
+- **Matchmaking** shows who is searching now, how many searches ended with and
+  without a match, how long players waited in each case, and what clients
+  reported about their matches, over the last 24 hours or 14 days. It also has
+  each queue by client and peer version, recent game errors with their report
+  IDs, activity by UTC hour and the community events. All friend codes share one
+  row, and hours with few players are not hidden as they are on `/health`.
 - **404s** lists the missing URLs that were requested, by count or latest
   first. It leaves out query strings and shows lobby keys and ticket IDs as
   `{key}` and `{ticket}`. When the list is full, a new URL replaces the one that

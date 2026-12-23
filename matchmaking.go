@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ type MatchmakingTicket struct {
 	stateChanged          chan struct{}
 	changeNotified        bool
 	reportedEvents        uint8
-	reportIDs             [7]string
+	reportIDs             [len(gameReportEvents)]string
 	codeOwnership         [sha256.Size]byte
 	registrationOwnership [sha256.Size]byte
 	generationKey         [sha256.Size]byte
@@ -247,25 +248,20 @@ func validGameReportEvent(event string) bool {
 	return gameReportEventIndex(event) >= 0
 }
 
+// gameReportEvents are the reports that a client can send about a match. A
+// ticket has one bit and one report ID for each.
+var gameReportEvents = [...]string{
+	"match_connected",
+	"match_connect_failed",
+	"match_handshake_failed",
+	"match_runtime_error",
+	"match_sim_desync",
+	"match_rollback_refused",
+	"match_peer_timeout",
+}
+
 func gameReportEventIndex(event string) int {
-	switch event {
-	case "match_connected":
-		return 0
-	case "match_connect_failed":
-		return 1
-	case "match_handshake_failed":
-		return 2
-	case "match_runtime_error":
-		return 3
-	case "match_sim_desync":
-		return 4
-	case "match_rollback_refused":
-		return 5
-	case "match_peer_timeout":
-		return 6
-	default:
-		return -1
-	}
+	return slices.Index(gameReportEvents[:], event)
 }
 
 func matchmakingTicketKey(version, queue, ticket string) string {
@@ -326,6 +322,12 @@ func matchmakingMatchID(version, queue string, first, second MatchParticipant) s
 func (t *MatchmakingTicket) waiting(now time.Time, timeout time.Duration) bool {
 	return t.MatchedID == "" && now.Before(t.CheckedIn.Add(timeout)) &&
 		(t.account.ID == "" || now.Before(t.account.ExpiresAt))
+}
+
+// searching reports whether the player still has no opponent, which includes an
+// account match that has not been confirmed.
+func (t *MatchmakingTicket) searching() bool {
+	return t.MatchedID == "" || (t.account.ID != "" && !t.accountMatchPublished)
 }
 
 func (m *Match) expired(now time.Time, timeout time.Duration) bool {
@@ -931,6 +933,7 @@ func (h *lobbyHandler) publishMatchLocked(match *Match, now time.Time) {
 	stats.Matches++
 	stats.MatchWaitTotalMs += waitMs
 	h.Metrics.recordMatchmakingMatch(now, time.Duration(waitMs)*time.Millisecond)
+	h.Metrics.recordSearches(now, true, now.Sub(first.CreatedAt), now.Sub(second.CreatedAt))
 	first.notifyStateChangedLocked()
 	second.notifyStateChangedLocked()
 	h.Metrics.recordSuccessfulMatch()
@@ -979,11 +982,16 @@ func (h *lobbyHandler) recordMatchmakingAttemptLocked(pool matchmakingPool, now 
 
 func (h *lobbyHandler) recordQueueCancellationLocked(ticket *MatchmakingTicket, now time.Time) {
 	h.Metrics.recordQueueCancellation(now)
+	if ticket.searching() {
+		h.Metrics.recordSearches(now, false, now.Sub(ticket.CreatedAt))
+	}
 	h.queueStatsLocked(ticket.pool(), now).Cancellations++
 }
 
 func (h *lobbyHandler) recordQueueExpirationLocked(ticket *MatchmakingTicket, now time.Time) {
 	h.Metrics.recordQueueExpiration(now)
+	// The player left after the last check-in, not when the ticket expired.
+	h.Metrics.recordSearches(now, false, ticket.CheckedIn.Sub(ticket.CreatedAt))
 	h.queueStatsLocked(ticket.pool(), now).Expirations++
 }
 

@@ -34,7 +34,7 @@ The main source-level customization points are:
 | `antistatic_accounts.go`           | Account-backed quick play, which stays off until its API is configured                                   |
 | `antistatic_public.go`             | Landing-page assets, game homepage/store links, and icon under `public/antistatic.*`                     |
 | `admin.go`, `admin/`               | Generic report navigation plus crash, feedback, performance, and outcome presentation                    |
-| `admin_server.go`, `traffic.go`    | Generic server pages in the admin UI and the traffic statistics behind them                              |
+| `admin_*.go`, `traffic.go`         | Generic server pages in the admin UI and the traffic statistics behind them                              |
 | `store.go`                         | Persisted record shapes, retention, deduplication, and collection registration                           |
 
 Keep generic lifecycle and transport behavior in `lobby.go`, `matchmaking.go`,

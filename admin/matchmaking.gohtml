@@ -1,0 +1,206 @@
+{{define "title"}}Matchmaking{{end}}
+{{define "content"}}
+  <div class="cards figures">
+    <div class="card"><strong>Searching now</strong><span>{{count .Searching}}</span></div>
+    <div class="card"><strong>Longest search now</strong><span>{{if .Searching}}{{duration .OldestWait}}{{else}}–{{end}}</span></div>
+    <div class="card"><strong>Matches being introduced</strong><span>{{count .MatchCount}}</span></div>
+  </div>
+
+  <h2>Queue times</h2>
+  {{template "windows" .}}
+  <div class="cards figures">
+    <div class="card"><strong>Searches started</strong><span>{{count .Total.Attempts}}</span></div>
+    <div class="card"><strong>Matches</strong><span>{{count .Total.Matches}}</span></div>
+    <div class="card"><strong>Players matched</strong><span>{{percent .Total.MatchedPlayers .Total.SearchesEnded}}</span></div>
+    <div class="card"><strong>Half matched within</strong><span>{{.MatchedMedian}}</span></div>
+    <div class="card"><strong>90% matched within</strong><span>{{.MatchedP90}}</span></div>
+    <div class="card"><strong>Half gave up within</strong><span>{{.UnmatchedMedian}}</span></div>
+  </div>
+  <p>The player who completes a match has hardly waited, so half of the matched players usually have a short time. The 90% figure shows more about how long the other one waits.</p>
+  {{template "chart" .Searches}}
+  <details>
+    <summary>Show these numbers as a table</summary>
+    <div class="table" role="region" aria-label="Matchmaking over time" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{.Window.Period}} (UTC)</th>
+          <th scope="col" class="number">Started</th>
+          <th scope="col" class="number">Players matched</th>
+          <th scope="col" class="number">Left without a match</th>
+          <th scope="col" class="number">Average wait</th>
+          <th scope="col" class="number">Connected</th>
+          <th scope="col" class="number">Failed</th>
+        </tr></thead>
+        <tbody>
+          {{range .Periods}}
+            <tr>
+              <td>{{$.Window.PeriodStart .Start}}</td>
+              <td class="number">{{count .Attempts}}</td>
+              <td class="number">{{count .MatchedPlayers}}</td>
+              <td class="number">{{count .UnmatchedPlayers}}</td>
+              <td class="number">{{.AverageWait}}</td>
+              <td class="number">{{count .MatchSuccesses}}</td>
+              <td class="number">{{count .MatchFailures}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <h3>How long players waited</h3>
+  {{if .Waits}}
+    <div class="table" role="region" aria-label="How long players waited" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Wait</th>
+          <th scope="col" class="wide">
+            <ul class="legend">{{range .Searches.Series}}<li><svg aria-hidden="true"><rect class="{{.Class}}" width="100%" height="100%" rx="2"/></svg>{{.Name}}</li>{{end}}</ul>
+          </th>
+          <th scope="col" class="number">Matched</th>
+          <th scope="col" class="number">Left without a match</th>
+        </tr></thead>
+        <tbody>
+          {{range .Waits}}
+            <tr>
+              <td class="range">{{.Range}}</td>
+              <td><svg class="bar" aria-hidden="true"><rect class="matched" width="{{.MatchedWidth}}%" height="100%"/><rect class="unmatched" x="{{.MatchedWidth}}%" width="{{.UnmatchedWidth}}%" height="100%"/></svg></td>
+              <td class="number">{{count .Matched}}</td>
+              <td class="number">{{count .Unmatched}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  {{else}}
+    <p class="status">No search has ended in this time.</p>
+  {{end}}
+
+  <h3>What clients reported about their matches</h3>
+  <p>{{if .Total.ConnectionReports}}{{percent .Total.MatchSuccesses .Total.ConnectionReports}} of the reported connection attempts succeeded. {{end}}Each player reports separately, and some never do.</p>
+  <div class="table" role="region" aria-label="Match reports" tabindex="0">
+    <table>
+      <thead><tr>
+        <th scope="col">Report</th>
+        <th scope="col" class="number">Count</th>
+      </tr></thead>
+      <tbody>
+        {{range .Reports}}<tr><td><code>{{.Event}}</code></td><td class="number">{{count .Count}}</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Queues since the server started</h2>
+  <p>Only players in the same queue with the same versions can meet. Counts start at {{template "exact-time" .StartTime}} UTC. Canceled includes players who had been matched.</p>
+  {{if .Queues}}
+    <div class="table" role="region" aria-label="Queues" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Queue</th>
+          <th scope="col">Client version</th>
+          <th scope="col">Peer version</th>
+          <th scope="col" class="number">Searching now</th>
+          <th scope="col" class="number">Longest</th>
+          <th scope="col" class="number">Searches</th>
+          <th scope="col" class="number">Matches</th>
+          <th scope="col" class="number">Average wait</th>
+          <th scope="col" class="number">Connected</th>
+          <th scope="col" class="number">Failed</th>
+          <th scope="col" class="number">Canceled</th>
+          <th scope="col" class="number">Expired</th>
+          <th scope="col">Last used (UTC)</th>
+        </tr></thead>
+        <tbody>
+          {{range .Queues}}
+            <tr>
+              <td>{{.Name}}</td>
+              <td>{{.ClientVersion}}</td>
+              <td>{{or .PeerVersion "–"}}</td>
+              <td class="number">{{count .Waiting}}</td>
+              <td class="number">{{if .Waiting}}{{duration .OldestWait}}{{else}}–{{end}}</td>
+              <td class="number">{{count .Attempts}}</td>
+              <td class="number">{{count .Matches}}</td>
+              <td class="number">{{.AverageWait}}</td>
+              <td class="number">{{count .SuccessfulConnections}}</td>
+              <td class="number">{{count .FailedConnections}}</td>
+              <td class="number">{{count .Cancellations}}</td>
+              <td class="number">{{count .Expirations}}</td>
+              <td>{{template "time" .LastActive}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{if .HiddenQueues}}<p>{{count .HiddenQueues}} more queues are not shown.</p>{{end}}
+  {{else}}
+    <p class="status">Nobody has searched for a match yet.</p>
+  {{end}}
+
+  <h2>Recent game and server errors</h2>
+  <p>Problems that clients reported, along with requests that the lobby or matchmaking could not serve. Times are rounded down to 15 minutes. A report ID matches the one that the player was shown.</p>
+  {{if .GameErrors}}
+    <div class="table" role="region" aria-label="Recent game and server errors" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Time (UTC)</th>
+          <th scope="col">Error</th>
+          <th scope="col">Report ID</th>
+        </tr></thead>
+        <tbody>
+          {{range .GameErrors}}<tr><td>{{template "time" .Time}}</td><td><code>{{.Code}}</code></td><td>{{with .ReportID}}<code>{{.}}</code>{{else}}–{{end}}</td></tr>{{end}}
+        </tbody>
+      </table>
+    </div>
+  {{else}}
+    <p class="status">None recorded.</p>
+  {{end}}
+
+  <h2>Time of day</h2>
+  <p>The last 14 days combined by UTC hour, for all queues.</p>
+  <div class="table" role="region" aria-label="Activity by hour" tabindex="0">
+    <table>
+      <thead><tr>
+        <th scope="col">Hour (UTC)</th>
+        <th scope="col" class="number">Searches</th>
+        <th scope="col" class="number">Matches</th>
+        <th scope="col" class="number">Average wait</th>
+        <th scope="col" class="number">Connected</th>
+        <th scope="col" class="number">Failed</th>
+        <th scope="col" class="number">Canceled</th>
+        <th scope="col" class="number">Expired</th>
+      </tr></thead>
+      <tbody>
+        {{range .Hours}}
+          <tr>
+            <td>{{.Start.Format "15:04"}}</td>
+            <td class="number">{{count .Attempts}}</td>
+            <td class="number">{{count .Matches}}</td>
+            <td class="number">{{.AverageWait}}</td>
+            <td class="number">{{count .MatchSuccesses}}</td>
+            <td class="number">{{count .MatchFailures}}</td>
+            <td class="number">{{count .QueueCancellations}}</td>
+            <td class="number">{{count .QueueExpirations}}</td>
+          </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  {{if .Events}}
+    <h2>Community queue events</h2>
+    <div class="table" role="region" aria-label="Community queue events" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Event</th>
+          <th scope="col">Region</th>
+          <th scope="col">Starts (UTC)</th>
+          <th scope="col">Ends (UTC)</th>
+          <th scope="col">Status</th>
+        </tr></thead>
+        <tbody>
+          {{range .Events}}<tr><td>{{.Name}}</td><td>{{.Region}}</td><td>{{template "time" .StartsAtUTC}}</td><td>{{template "time" .EndsAtUTC}}</td><td>{{if .Active}}Active{{else}}Upcoming{{end}}</td></tr>{{end}}
+        </tbody>
+      </table>
+    </div>
+  {{end}}
+{{end}}

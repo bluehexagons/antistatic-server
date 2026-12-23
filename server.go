@@ -58,6 +58,16 @@ type recentGameError struct {
 	ReportID string    `json:"-"`
 }
 
+// queueWaitBounds are the upper limits of the queue time histogram. Its last
+// count has no limit.
+var queueWaitBounds = [...]time.Duration{
+	5 * time.Second, 10 * time.Second, 15 * time.Second, 20 * time.Second, 30 * time.Second,
+	45 * time.Second, time.Minute, 90 * time.Second, 2 * time.Minute, 3 * time.Minute,
+	5 * time.Minute, 10 * time.Minute,
+}
+
+type queueWaits [len(queueWaitBounds) + 1]int64
+
 type activityBucket struct {
 	Start              time.Time
 	Attempts           int64
@@ -67,6 +77,34 @@ type activityBucket struct {
 	MatchFailures      int64
 	QueueCancellations int64
 	QueueExpirations   int64
+	Matched            queueWaits // Players by how long they searched for a match.
+	Unmatched          queueWaits // Players by how long they searched in vain.
+	Reports            [len(gameReportEvents)]int64
+}
+
+func (b *activityBucket) add(other activityBucket) {
+	b.Attempts += other.Attempts
+	b.Matches += other.Matches
+	b.MatchWaitTotal += other.MatchWaitTotal
+	b.MatchSuccesses += other.MatchSuccesses
+	b.MatchFailures += other.MatchFailures
+	b.QueueCancellations += other.QueueCancellations
+	b.QueueExpirations += other.QueueExpirations
+	for i := range b.Matched {
+		b.Matched[i] += other.Matched[i]
+		b.Unmatched[i] += other.Unmatched[i]
+	}
+	for i := range b.Reports {
+		b.Reports[i] += other.Reports[i]
+	}
+}
+
+func (w queueWaits) total() int64 {
+	var total int64
+	for _, count := range w {
+		total += count
+	}
+	return total
 }
 
 type activityHour struct {
@@ -225,9 +263,27 @@ func (m *serverMetrics) recordMatchmakingMatch(now time.Time, wait time.Duration
 	m.activityMu.Unlock()
 }
 
+// recordSearches counts players whose search ended by how long it lasted.
+func (m *serverMetrics) recordSearches(now time.Time, matched bool, waits ...time.Duration) {
+	m.activityMu.Lock()
+	defer m.activityMu.Unlock()
+	bucket := m.activityBucketLocked(now)
+	counts := &bucket.Unmatched
+	if matched {
+		counts = &bucket.Matched
+	}
+	for _, wait := range waits {
+		counts[boundIndex(queueWaitBounds[:], wait)]++
+	}
+}
+
 func (m *serverMetrics) recordMatchmakingOutcome(now time.Time, event string) {
 	m.activityMu.Lock()
+	defer m.activityMu.Unlock()
 	bucket := m.activityBucketLocked(now)
+	if index := gameReportEventIndex(event); index >= 0 {
+		bucket.Reports[index]++
+	}
 	switch event {
 	case "match_connected":
 		m.matchSuccesses.Add(1)
@@ -235,11 +291,7 @@ func (m *serverMetrics) recordMatchmakingOutcome(now time.Time, event string) {
 	case "match_connect_failed", "match_handshake_failed":
 		m.matchFailures.Add(1)
 		bucket.MatchFailures++
-	default:
-		m.activityMu.Unlock()
-		return
 	}
-	m.activityMu.Unlock()
 }
 
 func (m *serverMetrics) recordQueueCancellation(now time.Time) {
@@ -256,46 +308,48 @@ func (m *serverMetrics) recordQueueExpiration(now time.Time) {
 	m.activityMu.Unlock()
 }
 
-func (m *serverMetrics) snapshotActivity(now time.Time) activitySummary {
-	now = now.UTC()
-	cutoff := now.Add(-activityWindowDays * 24 * time.Hour)
-	var attempts [activityHourCount]int64
-	var matches [activityHourCount]int64
-	var waits [activityHourCount]int64
-	var successes [activityHourCount]int64
-	var failures [activityHourCount]int64
-	var cancellations [activityHourCount]int64
-	var expirations [activityHourCount]int64
+// recentActivity copies the hourly activity in time order, ending with the
+// current hour.
+func (m *serverMetrics) recentActivity(now time.Time) []activityBucket {
+	recent := make([]activityBucket, activityBucketCount)
+	first := now.UTC().Truncate(activityBucketDuration).Add(-(activityBucketCount - 1) * activityBucketDuration)
 	m.activityMu.Lock()
-	for _, bucket := range m.activity {
-		if bucket.Start.IsZero() || bucket.Start.Before(cutoff) || bucket.Start.After(now) {
-			continue
+	defer m.activityMu.Unlock()
+	for i := range recent {
+		start := first.Add(time.Duration(i) * activityBucketDuration)
+		recent[i].Start = start
+		if bucket := &m.activity[m.activityIndex(start)]; bucket.Start.Equal(start) {
+			recent[i] = *bucket
 		}
-		hour := bucket.Start.Hour()
-		attempts[hour] += bucket.Attempts
-		matches[hour] += bucket.Matches
-		waits[hour] += bucket.MatchWaitTotal
-		successes[hour] += bucket.MatchSuccesses
-		failures[hour] += bucket.MatchFailures
-		cancellations[hour] += bucket.QueueCancellations
-		expirations[hour] += bucket.QueueExpirations
 	}
-	m.activityMu.Unlock()
+	return recent
+}
 
+// activityByHour combines activity from the same hour of different UTC days.
+func activityByHour(buckets []activityBucket) [activityHourCount]activityBucket {
+	var hours [activityHourCount]activityBucket
+	for _, bucket := range buckets {
+		hours[bucket.Start.Hour()].add(bucket)
+	}
+	return hours
+}
+
+// snapshotActivity is the public summary, which hides hours with few players.
+func (m *serverMetrics) snapshotActivity(now time.Time) activitySummary {
 	hours := make([]activityHour, 0, activityHourCount)
-	for hour := range activityHourCount {
+	for hour, bucket := range activityByHour(m.recentActivity(now)) {
 		entry := activityHour{HourUTC: hour}
-		if attempts[hour] < activityPrivacyThreshold {
-			entry.Suppressed = attempts[hour] > 0
+		if bucket.Attempts < activityPrivacyThreshold {
+			entry.Suppressed = bucket.Attempts > 0
 		} else {
-			entry.Attempts = attempts[hour]
-			entry.Matches = matches[hour]
-			entry.MatchSuccesses = successes[hour]
-			entry.MatchFailures = failures[hour]
-			entry.QueueCancellations = cancellations[hour]
-			entry.QueueExpirations = expirations[hour]
-			if matches[hour] > 0 {
-				entry.AverageMatchWaitMs = waits[hour] / matches[hour]
+			entry.Attempts = bucket.Attempts
+			entry.Matches = bucket.Matches
+			entry.MatchSuccesses = bucket.MatchSuccesses
+			entry.MatchFailures = bucket.MatchFailures
+			entry.QueueCancellations = bucket.QueueCancellations
+			entry.QueueExpirations = bucket.QueueExpirations
+			if bucket.Matches > 0 {
+				entry.AverageMatchWaitMs = bucket.MatchWaitTotal / bucket.Matches
 			}
 		}
 		hours = append(hours, entry)

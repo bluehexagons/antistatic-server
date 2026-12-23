@@ -128,6 +128,10 @@ main > h3 {
   margin: 2rem 0 0.75rem;
 }
 
+main > h2 + .table {
+  margin-top: 0.75rem;
+}
+
 .choices {
   margin-top: 1rem;
 }
@@ -270,6 +274,22 @@ g:hover .target {
 .server-errors,
 .unmatched {
   fill: var(--bad);
+}
+
+.bar {
+  display: block;
+  width: 100%;
+  min-width: 8rem;
+  height: 1rem;
+  margin: 0.25rem 0;
+}
+
+.wide {
+  width: 45%;
+}
+
+.range {
+  white-space: nowrap;
 }
 
 .span {

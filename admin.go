@@ -90,6 +90,7 @@ func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler
 	admin.registerPage("/admin/", "Overview", "Overview", admin.overview)
 	admin.registerPage("/admin/traffic", "Traffic", "Traffic", admin.traffic)
 	admin.registerPage("/admin/missing", "Missing URLs", "404s", admin.missing)
+	admin.registerPage("/admin/matchmaking", "Matchmaking", "Matchmaking", admin.matchmaking)
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	features := config.Game.Features
 	if features.CrashReports {
