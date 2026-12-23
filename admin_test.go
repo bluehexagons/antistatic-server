@@ -97,8 +97,13 @@ func TestAdminEscapesStoredFeedback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	related, _, err := store.appendCrash(validCrashRequest("random-related-0001"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	id, _, err := store.appendFeedback(feedbackRequest{
-		EventID: "random-event-id-4001", Category: "feedback", Subject: `<script>alert("subject")</script>`, Body: `<img src=x onerror=alert("body")>`,
+		RelatedReportID: related,
+		EventID:         "random-event-id-4001", Category: "feedback", Subject: `<script>alert("subject")</script>`, Body: `<img src=x onerror=alert("body")>`,
 	}, "1.2.3")
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +120,19 @@ func TestAdminEscapesStoredFeedback(t *testing.T) {
 	}
 	if !strings.Contains(body, "&lt;script&gt;") || !strings.Contains(body, "&lt;img") {
 		t.Fatalf("admin did not render escaped feedback: %s", body)
+	}
+	if !strings.Contains(body, `href="/admin/crash/`+related+`"`) {
+		t.Fatal("missing link to related crash")
+	}
+	for _, target := range []string{"/admin/feedback", "/admin/feedback/" + id} {
+		admin := newAdminHandler(store, "operator", "password", "Antistatic", FeatureConfig{FeedbackReports: true})
+		recorder := httptest.NewRecorder()
+		admin.ServeHTTP(recorder, adminRequest(http.MethodGet, target, "operator", "password", true))
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusOK || strings.Contains(body, "/admin/crash") || strings.Contains(body, "<script>") ||
+			!strings.Contains(body, "&lt;script&gt;") || strings.Contains(body, "random-event-id-4001") {
+			t.Errorf("%s did not isolate feedback: %d %s", target, recorder.Code, body)
+		}
 	}
 }
 
@@ -221,9 +239,24 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 	if rows := strings.Count(body, "<tr>") - 1; rows != maxAdminRows {
 		t.Fatalf("rendered crash rows = %d, want %d", rows, maxAdminRows)
 	}
+	if !strings.Contains(body, `href="/admin/crash?page=2"`) {
+		t.Error("first page is missing the link to older records")
+	}
+	older := httptest.NewRecorder()
+	admin.ServeHTTP(older, adminRequest(http.MethodGet, "/admin/crash?page=2", "operator", "password", true))
+	body = older.Body.String()
+	if older.Code != http.StatusOK || !strings.Contains(body, firstID) || strings.Contains(body, lastID) ||
+		strings.Count(body, "<tr>") != 2 || !strings.Contains(body, `href="/admin/crash?page=1"`) || strings.Contains(body, `rel="next"`) {
+		t.Fatalf("unexpected last page: %d %s", older.Code, body)
+	}
+	detail := httptest.NewRecorder()
+	admin.ServeHTTP(detail, adminRequest(http.MethodGet, "/admin/crash/"+firstID, "operator", "password", true))
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `href="/admin/crash?page=2"`) {
+		t.Fatalf("missing return link on detail page: %d %s", detail.Code, detail.Body.String())
+	}
 	overview := httptest.NewRecorder()
 	admin.ServeHTTP(overview, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
-	if overview.Code != http.StatusOK || !strings.Contains(overview.Body.String(), "Crash reports</strong><br>501") {
+	if overview.Code != http.StatusOK || !strings.Contains(overview.Body.String(), "Crash reports</strong><span>501") {
 		t.Fatalf("overview did not report full streaming count: %d %s", overview.Code, overview.Body.String())
 	}
 }
@@ -243,7 +276,7 @@ func TestAdminOverviewCountsEachCollection(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
 	for i, name := range []string{"Crash reports", "Feedback", "Gameplay samples", "Performance samples", "Netplay reports"} {
-		if want := fmt.Sprintf("<strong>%s</strong><br>%d<", name, i+1); !strings.Contains(recorder.Body.String(), want) {
+		if want := fmt.Sprintf("<strong>%s</strong><span>%d<", name, i+1); !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("overview is missing %q: %d %s", want, recorder.Code, recorder.Body.String())
 		}
 	}
@@ -350,6 +383,33 @@ func TestAdminRejectsInvalidBasicCredentialsAtStartup(t *testing.T) {
 		config := applicationConfig{AdminUsername: credentials.user, AdminPassword: credentials.password}
 		if err := config.validateAdminCredentials(); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("expected a configuration error without credentials, got %v", err)
+		}
+	}
+}
+
+func TestAdminEmptyAndInvalidPages(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	admin := newAdminHandler(store, "operator", "password", "Antistatic", DefaultConfig().Features)
+	for _, collection := range storeCollections {
+		rec := httptest.NewRecorder()
+		admin.ServeHTTP(rec, adminRequest(http.MethodGet, "/admin/"+string(collection), "operator", "password", true))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "No records retained") || strings.Contains(rec.Body.String(), "<table>") {
+			t.Errorf("empty %s: %d %s", collection, rec.Code, rec.Body.String())
+		}
+	}
+	for query, want := range map[string]int{
+		"page=": 400, "page=0": 400, "page=-1": 400, "page=1&page=2": 400,
+		"page=%zz": 400, "page=invalid": 400, "page=999999999999999999999": 400,
+		"page=2": 404, "page=2147483647": 404,
+	} {
+		rec := httptest.NewRecorder()
+		admin.ServeHTTP(rec, adminRequest(http.MethodGet, "/admin/crash?"+query, "operator", "password", true))
+		if rec.Code != want {
+			t.Errorf("%s status = %d, want %d", query, rec.Code, want)
 		}
 	}
 }

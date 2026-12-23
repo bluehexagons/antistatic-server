@@ -81,7 +81,7 @@ conspicuous files:
   compatible-ticket policy, and host/client role assignment.
 - `antistatic_reports.go` owns the game-specific gameplay metric schema,
   validation, and ingestion handler.
-- `antistatic_admin.go` owns the corresponding retained-record presentation.
+- `admin/antistatic_gameplay.gohtml` defines the retained gameplay columns.
 - `antistatic_public.go` owns the landing page's branding and links.
 - `antistatic_accounts.go` owns account-backed quick play.
 
@@ -442,7 +442,13 @@ written twice. Ordinary shutdown drains records that were accepted into the
 queue before closing the store.
 
 The dependency-free admin UI is under `/admin/` and includes only the views
-enabled by the game profile. The bare `/admin` URL redirects to `/admin/` before
+enabled by the game profile. Select a collection to browse retained records
+in groups of 500, newest first. Times are shown in 15-minute UTC buckets.
+Crash and feedback details link back to the page containing that record.
+Feedback can link to related crash or feedback reports when their views
+are enabled. A link to a report that has expired returns 404.
+
+The bare `/admin` URL redirects to `/admin/` before
 challenging for credentials so the Basic authentication scope stays under
 `/admin/`. Usernames cannot contain a colon. Neither credential may contain
 ASCII control characters. Every admin resource, including

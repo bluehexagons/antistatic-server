@@ -1,0 +1,17 @@
+{{define "title"}}Crash {{.Record.ID}}{{end}}
+{{define "content"}}
+  {{with .Record}}
+    <dl>
+      <dt>Time bucket (UTC)</dt><dd>{{template "time" .ServerTime}}</dd>
+      <dt>Version</dt><dd>{{.AppVersion}}</dd>
+      <dt>Platform</dt><dd>{{.Platform}} / {{.Arch}}</dd>
+      <dt>Reason</dt><dd>{{.ReasonCode}}</dd>
+    </dl>
+    <h2>Symbols</h2>
+    {{if .Symbols}}
+      <ol>{{range .Symbols}}<li><code>{{.}}</code></li>{{end}}</ol>
+    {{else}}
+      <p>No symbols provided.</p>
+    {{end}}
+  {{end}}
+{{end}}

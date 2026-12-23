@@ -1,0 +1,16 @@
+{{define "columns"}}
+  <th scope="col">Version</th>
+  <th scope="col">Platform</th>
+  <th scope="col">Renderer / vendor</th>
+  <th scope="col">Hardware buckets</th>
+  <th scope="col">Frames</th>
+  <th scope="col">Frame ms avg / p95</th>
+{{end}}
+{{define "cells"}}
+  <td>{{.AppVersion}}</td>
+  <td>{{.Platform}} / {{.Arch}}</td>
+  <td>{{.RendererFamily}} / {{.GPUVendor}}</td>
+  <td>{{.MemoryGiBBucket}} GiB · {{.CPUCoresBucket}} cores · {{.ResolutionBucket}}</td>
+  <td>{{.SampleFrames}}</td>
+  <td>{{printf "%.2f / %.2f" .FrameMsAvg .FrameMsP95}}</td>
+{{end}}

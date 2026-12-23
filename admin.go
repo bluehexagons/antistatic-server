@@ -3,77 +3,76 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"embed"
 	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 const maxAdminRows = 500
 
-const adminStylesheet = `
-:root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; background: #f5f4ef; color: #20231f; }
-body { max-width: 1120px; margin: 0 auto; padding: 2rem; }
-a { color: #235f4b; }
-nav { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 2rem; }
-.status { padding: .75rem 1rem; background: #fff4c7; border: 1px solid #d9c56c; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; }
-.card { background: white; border: 1px solid #d8d8d2; padding: 1rem; }
-table { width: 100%; border-collapse: collapse; background: white; font-size: .9rem; }
-th, td { text-align: left; vertical-align: top; padding: .65rem; border-bottom: 1px solid #deded8; }
-th { background: #e8ebe5; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: white; border: 1px solid #d8d8d2; padding: 1rem; }
-code { overflow-wrap: anywhere; }
-`
+//go:embed admin/*.gohtml
+var adminTemplates embed.FS
 
-var adminOverviewTemplate = template.Must(template.New("overview").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.ServiceName}} reports</title><link rel="stylesheet" href="/admin/style.css"></head>
-<body><h1>{{.ServiceName}} reports</h1>{{template "nav" .}}<p>Only privacy-bounded, rounded records are shown here.</p>
-{{if not .Available}}<p class="status">Report storage is unavailable. Configure ANTISTATIC_DATA_DIR to enable collection.</p>{{else}}
-<div class="cards">{{range .Sections}}<div class="card"><strong>{{.Name}}</strong><br>{{.Count}}</div>{{end}}</div>{{end}}</body></html>
-{{define "nav"}}<nav><a href="/admin/">Overview</a>{{range .Sections}}<a href="{{.Path}}">{{.ShortName}}</a>{{end}}</nav>{{end}}`))
+//go:embed admin/style.css
+var adminStylesheet []byte
 
-var adminCrashTemplate = template.Must(template.New("crash").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Crash reports</title><link rel="stylesheet" href="/admin/style.css"></head><body><h1>Crash reports</h1>{{template "nav" .}}<p>{{.CrashCount}} retained reports; showing up to 500 latest.</p>{{if .Available}}<table><tr><th>Time bucket</th><th>ID</th><th>Version</th><th>Platform</th><th>Reason</th></tr>{{range .Crashes}}<tr><td>{{.ServerTime}}</td><td><a href="/admin/crash/{{.ID}}">{{.ID}}</a></td><td>{{.AppVersion}}</td><td>{{.Platform}} / {{.Arch}}</td><td>{{.ReasonCode}}</td></tr>{{end}}</table>{{else}}<p class="status">Report storage is unavailable.</p>{{end}}</body></html>{{define "nav"}}<nav><a href="/admin/">Overview</a>{{range .Sections}}<a href="{{.Path}}">{{.ShortName}}</a>{{end}}</nav>{{end}}`))
+func adminTemplate(files ...string) *template.Template {
+	return template.Must(template.ParseFS(adminTemplates, append([]string{"admin/layout.gohtml"}, files...)...))
+}
 
-var adminCrashDetailTemplate = template.Must(template.New("crash-detail").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Crash {{.ID}}</title><link rel="stylesheet" href="/admin/style.css"></head><body><p><a href="/admin/crash">Back to crashes</a></p><h1>Crash {{.ID}}</h1><dl><dt>Time bucket</dt><dd>{{.ServerTime}}</dd><dt>Version</dt><dd>{{.AppVersion}}</dd><dt>Platform</dt><dd>{{.Platform}} / {{.Arch}}</dd><dt>Reason</dt><dd>{{.ReasonCode}}</dd><dt>Symbols</dt><dd>{{if .Symbols}}<ol>{{range .Symbols}}<li><code>{{.}}</code></li>{{end}}</ol>{{else}}None{{end}}</dd></dl></body></html>`))
-
-var adminFeedbackTemplate = template.Must(template.New("feedback").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Feedback</title><link rel="stylesheet" href="/admin/style.css"></head><body><h1>Feedback</h1>{{template "nav" .}}<p>{{.FeedbackCount}} retained messages; showing up to 500 latest.</p>{{if .Available}}<table><tr><th>Time bucket</th><th>ID</th><th>Category</th><th>Subject</th><th>Version</th></tr>{{range .Feedback}}<tr><td>{{.ServerTime}}</td><td><a href="/admin/feedback/{{.ID}}">{{.ID}}</a></td><td>{{.Category}}</td><td>{{.Subject}}</td><td>{{.AppVersion}}</td></tr>{{end}}</table>{{else}}<p class="status">Report storage is unavailable.</p>{{end}}</body></html>{{define "nav"}}<nav><a href="/admin/">Overview</a>{{range .Sections}}<a href="{{.Path}}">{{.ShortName}}</a>{{end}}</nav>{{end}}`))
-
-var adminFeedbackDetailTemplate = template.Must(template.New("feedback-detail").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Feedback {{.ID}}</title><link rel="stylesheet" href="/admin/style.css"></head><body><p><a href="/admin/feedback">Back to feedback</a></p><h1>{{.Subject}}</h1><p>{{.Category}} · {{.AppVersion}} · {{.ServerTime}}</p>{{if .RelatedReportID}}<p>Related report: <code>{{.RelatedReportID}}</code></p>{{end}}<pre>{{.Body}}</pre></body></html>`))
-
-var adminPerformanceTemplate = template.Must(template.New("performance").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Performance metrics</title><link rel="stylesheet" href="/admin/style.css"></head><body><h1>Performance metrics</h1>{{template "nav" .}}<p>{{.PerformanceCount}} retained coarse samples; showing up to 500 latest.</p>{{if .Available}}<table><tr><th>Time bucket</th><th>Version</th><th>Platform</th><th>Renderer / vendor</th><th>Hardware buckets</th><th>Frames</th><th>Frame ms avg / p95</th></tr>{{range .Performance}}<tr><td>{{.ServerTime}}</td><td>{{.AppVersion}}</td><td>{{.Platform}} / {{.Arch}}</td><td>{{.RendererFamily}} / {{.GPUVendor}}</td><td>{{.MemoryGiBBucket}} GiB · {{.CPUCoresBucket}} cores · {{.ResolutionBucket}}</td><td>{{.SampleFrames}}</td><td>{{printf "%.2f / %.2f" .FrameMsAvg .FrameMsP95}}</td></tr>{{end}}</table>{{else}}<p class="status">Report storage is unavailable.</p>{{end}}</body></html>{{define "nav"}}<nav><a href="/admin/">Overview</a>{{range .Sections}}<a href="{{.Path}}">{{.ShortName}}</a>{{end}}</nav>{{end}}`))
-
-var adminNetplayTemplate = template.Must(template.New("netplay").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Netplay reports</title><link rel="stylesheet" href="/admin/style.css"></head><body><h1>Netplay reports</h1>{{template "nav" .}}<p>{{.NetplayCount}} retained reports; showing up to 500 latest.</p>{{if .Available}}<table><tr><th>Time bucket</th><th>Report ID</th><th>Version</th><th>Event</th></tr>{{range .Netplay}}<tr><td>{{.ServerTime}}</td><td>{{.ID}}</td><td>{{.AppVersion}}</td><td>{{.Event}}</td></tr>{{end}}</table>{{else}}<p class="status">Report storage is unavailable.</p>{{end}}</body></html>{{define "nav"}}<nav><a href="/admin/">Overview</a>{{range .Sections}}<a href="{{.Path}}">{{.ShortName}}</a>{{end}}</nav>{{end}}`))
+var (
+	adminOverviewTemplate       = adminTemplate("admin/overview.gohtml")
+	adminCrashTemplate          = adminTemplate("admin/list.gohtml", "admin/crash.gohtml")
+	adminCrashDetailTemplate    = adminTemplate("admin/crash_detail.gohtml")
+	adminFeedbackTemplate       = adminTemplate("admin/list.gohtml", "admin/feedback.gohtml")
+	adminFeedbackDetailTemplate = adminTemplate("admin/feedback_detail.gohtml")
+	adminPerformanceTemplate    = adminTemplate("admin/list.gohtml", "admin/performance.gohtml")
+	adminNetplayTemplate        = adminTemplate("admin/list.gohtml", "admin/netplay.gohtml")
+)
 
 type adminPageData struct {
-	ServiceName      string
-	Available        bool
-	CrashCount       int
-	FeedbackCount    int
-	GameplayCount    int
-	PerformanceCount int
-	NetplayCount     int
-	Crashes          []crashRecord
-	Feedback         []feedbackRecord
-	Gameplay         []gameplayRecord
-	Performance      []performanceRecord
-	Netplay          []netplayRecord
-	Sections         []adminSection
+	ServiceName string
+	Available   bool
+	Sections    []adminSection
+	Section     adminSection
+	DetailPage  int
 }
 
 type adminSection struct {
 	collection storeCollection
 	Name       string
 	ShortName  string
-	Path       string
 	Count      int
+}
+
+func (s adminSection) Path() string {
+	return "/admin/" + string(s.collection)
+}
+
+// Related reports are client-supplied. Only link IDs with enabled detail views.
+func (data adminPageData) RelatedPath(id string) string {
+	if !reportIDPattern.MatchString(id) {
+		return ""
+	}
+	for _, section := range data.Sections {
+		if (section.collection == crashCollection && strings.HasPrefix(id, "cr-")) ||
+			(section.collection == feedbackCollection && strings.HasPrefix(id, "fb-")) {
+			return section.Path() + "/" + id
+		}
+	}
+	return ""
 }
 
 type adminServer struct {
 	store        *reportStore
 	serviceName  string
-	features     FeatureConfig
+	sections     []adminSection
 	usernameHash [32]byte
 	passwordHash [32]byte
 	mux          *http.ServeMux
@@ -82,26 +81,24 @@ type adminServer struct {
 func newAdminHandler(store *reportStore, username, password, serviceName string, features FeatureConfig) http.Handler {
 	admin := &adminServer{
 		store: store, usernameHash: sha256.Sum256([]byte(username)), passwordHash: sha256.Sum256([]byte(password)),
-		serviceName: serviceName, features: features, mux: http.NewServeMux(),
+		serviceName: serviceName, mux: http.NewServeMux(),
 	}
 	admin.mux.HandleFunc("GET /admin/{$}", admin.overview)
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	if features.CrashReports {
-		admin.mux.HandleFunc("GET /admin/crash", admin.crashes)
-		admin.mux.HandleFunc("GET /admin/crash/{id}", admin.crashDetail)
+		registerAdminSection[crashRecord](admin, crashCollection, "Crash reports", "Crashes", adminCrashTemplate, adminCrashDetailTemplate)
 	}
 	if features.FeedbackReports {
-		admin.mux.HandleFunc("GET /admin/feedback", admin.feedback)
-		admin.mux.HandleFunc("GET /admin/feedback/{id}", admin.feedbackDetail)
+		registerAdminSection[feedbackRecord](admin, feedbackCollection, "Feedback", "Feedback", adminFeedbackTemplate, adminFeedbackDetailTemplate)
 	}
 	if features.GameplayMetrics {
-		admin.mux.HandleFunc("GET /admin/gameplay", admin.gameplay)
+		registerAdminSection[gameplayRecord](admin, gameplayCollection, "Gameplay samples", "Gameplay", adminGameplayTemplate, nil)
 	}
 	if features.PerformanceMetrics {
-		admin.mux.HandleFunc("GET /admin/performance", admin.performance)
+		registerAdminSection[performanceRecord](admin, performanceCollection, "Performance samples", "Performance", adminPerformanceTemplate, nil)
 	}
 	if features.MatchmakingReports {
-		admin.mux.HandleFunc("GET /admin/netplay", admin.netplay)
+		registerAdminSection[netplayRecord](admin, netplayCollection, "Netplay reports", "Netplay", adminNetplayTemplate, nil)
 	}
 	return admin
 }
@@ -140,36 +137,17 @@ func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	admin.mux.ServeHTTP(w, r)
 }
 
-func latestRecords[T any](records []T) []T {
-	start := max(0, len(records)-maxAdminRows)
-	result := append([]T(nil), records[start:]...)
-	slices.Reverse(result)
-	return result
-}
-
-func (admin *adminServer) pageData() adminPageData {
-	data := adminPageData{ServiceName: admin.serviceName, Available: admin.store != nil}
-	if admin.features.CrashReports {
-		data.Sections = append(data.Sections, adminSection{collection: crashCollection, Name: "Crash reports", ShortName: "Crashes", Path: "/admin/crash"})
+func (admin *adminServer) pageData(section adminSection, page int) adminPageData {
+	return adminPageData{
+		ServiceName: admin.serviceName, Available: admin.store != nil,
+		Sections: admin.sections, Section: section, DetailPage: page,
 	}
-	if admin.features.FeedbackReports {
-		data.Sections = append(data.Sections, adminSection{collection: feedbackCollection, Name: "Feedback", ShortName: "Feedback", Path: "/admin/feedback"})
-	}
-	if admin.features.GameplayMetrics {
-		data.Sections = append(data.Sections, adminSection{collection: gameplayCollection, Name: "Gameplay samples", ShortName: "Gameplay", Path: "/admin/gameplay"})
-	}
-	if admin.features.PerformanceMetrics {
-		data.Sections = append(data.Sections, adminSection{collection: performanceCollection, Name: "Performance samples", ShortName: "Performance", Path: "/admin/performance"})
-	}
-	if admin.features.MatchmakingReports {
-		data.Sections = append(data.Sections, adminSection{collection: netplayCollection, Name: "Netplay reports", ShortName: "Netplay", Path: "/admin/netplay"})
-	}
-	return data
 }
 
 func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request) {
-	data := admin.pageData()
+	data := admin.pageData(adminSection{}, 0)
 	if admin.store != nil {
+		data.Sections = slices.Clone(admin.sections)
 		for i := range data.Sections {
 			count, err := admin.store.count(data.Sections[i].collection)
 			if err != nil {
@@ -184,101 +162,94 @@ func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request) {
 
 func (admin *adminServer) style(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	_, _ = w.Write([]byte(adminStylesheet))
+	_, _ = w.Write(adminStylesheet)
 }
 
-func (admin *adminServer) crashes(w http.ResponseWriter, _ *http.Request) {
-	data := admin.pageData()
-	if admin.store != nil {
-		records, err := admin.store.crashes()
-		if err != nil {
-			adminReadError(w, err)
-			return
-		}
-		data.CrashCount = len(records)
-		data.Crashes = latestRecords(records)
-	}
-	writeHTML(w, adminCrashTemplate, data)
+type adminListData[T any] struct {
+	adminPageData
+	Rows               []T
+	First, Last, Total int
+	Newer, Older       int
 }
 
-func (admin *adminServer) crashDetail(w http.ResponseWriter, r *http.Request) {
-	if admin.store == nil {
-		http.NotFound(w, r)
-		return
-	}
-	records, err := admin.store.crashes()
+func adminPageNumber(r *http.Request) int {
+	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		adminReadError(w, err)
-		return
+		return 0
 	}
-	for _, record := range records {
-		if record.ID == r.PathValue("id") {
-			writeHTML(w, adminCrashDetailTemplate, record)
-			return
-		}
+	values, ok := query["page"]
+	if !ok {
+		return 1
 	}
-	http.NotFound(w, r)
+	if len(values) != 1 {
+		return 0
+	}
+	page, err := strconv.Atoi(values[0])
+	if err != nil || page < 1 {
+		return 0
+	}
+	return page
 }
 
-func (admin *adminServer) feedback(w http.ResponseWriter, _ *http.Request) {
-	data := admin.pageData()
-	if admin.store != nil {
-		records, err := admin.store.feedback()
+func registerAdminSection[T any, P recordPointer[T]](admin *adminServer, collection storeCollection, name, shortName string, list, detail *template.Template) {
+	section := adminSection{collection: collection, Name: name, ShortName: shortName}
+	admin.sections = append(admin.sections, section)
+	admin.mux.HandleFunc("GET "+section.Path(), func(w http.ResponseWriter, r *http.Request) {
+		page := adminPageNumber(r)
+		if page == 0 {
+			http.Error(w, "Invalid page number", http.StatusBadRequest)
+			return
+		}
+		data := adminListData[T]{adminPageData: admin.pageData(section, 0)}
+		if admin.store != nil {
+			records, err := readRecords[T, P](admin.store, collection)
+			if err != nil {
+				adminReadError(w, err)
+				return
+			}
+			data.Total = len(records)
+			if page > max(1, (data.Total+maxAdminRows-1)/maxAdminRows) {
+				http.NotFound(w, r)
+				return
+			}
+			data.First = (page-1)*maxAdminRows + 1
+			data.Last = min(data.Total, page*maxAdminRows)
+			data.Rows = records[data.Total-data.Last : data.Total-data.First+1]
+			slices.Reverse(data.Rows)
+			if page > 1 {
+				data.Newer = page - 1
+			}
+			if data.Last < data.Total {
+				data.Older = page + 1
+			}
+		}
+		writeHTML(w, list, data)
+	})
+	if detail == nil {
+		return
+	}
+	admin.mux.HandleFunc("GET "+section.Path()+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if admin.store == nil {
+			http.NotFound(w, r)
+			return
+		}
+		records, err := readRecords[T, P](admin.store, collection)
 		if err != nil {
 			adminReadError(w, err)
 			return
 		}
-		data.FeedbackCount = len(records)
-		data.Feedback = latestRecords(records)
-	}
-	writeHTML(w, adminFeedbackTemplate, data)
-}
-
-func (admin *adminServer) feedbackDetail(w http.ResponseWriter, r *http.Request) {
-	if admin.store == nil {
+		for i := range records {
+			if P(&records[i]).header().ID == r.PathValue("id") {
+				page := (len(records)-1-i)/maxAdminRows + 1
+				writeHTML(w, detail, struct {
+					adminPageData
+					Record T
+				}{admin.pageData(section, page), records[i]})
+				return
+			}
+		}
 		http.NotFound(w, r)
-		return
-	}
-	records, err := admin.store.feedback()
-	if err != nil {
-		adminReadError(w, err)
-		return
-	}
-	for _, record := range records {
-		if record.ID == r.PathValue("id") {
-			writeHTML(w, adminFeedbackDetailTemplate, record)
-			return
-		}
-	}
-	http.NotFound(w, r)
-}
-
-func (admin *adminServer) performance(w http.ResponseWriter, _ *http.Request) {
-	data := admin.pageData()
-	if admin.store != nil {
-		records, err := admin.store.performance()
-		if err != nil {
-			adminReadError(w, err)
-			return
-		}
-		data.PerformanceCount = len(records)
-		data.Performance = latestRecords(records)
-	}
-	writeHTML(w, adminPerformanceTemplate, data)
-}
-
-func (admin *adminServer) netplay(w http.ResponseWriter, _ *http.Request) {
-	data := admin.pageData()
-	if admin.store != nil {
-		records, err := admin.store.netplay()
-		if err != nil {
-			adminReadError(w, err)
-			return
-		}
-		data.NetplayCount = len(records)
-		data.Netplay = latestRecords(records)
-	}
-	writeHTML(w, adminNetplayTemplate, data)
+	})
 }
 
 func adminReadError(w http.ResponseWriter, err error) {

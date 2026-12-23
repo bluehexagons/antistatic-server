@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{template "title" .}} · {{.ServiceName}} reports</title>
+  <link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+  <header>
+    <span class="brand">{{.ServiceName}} <span>Reports</span></span>
+    <nav aria-label="Reports">
+      <a href="/admin/"{{if not .Section.Name}} aria-current="page"{{end}}>Overview</a>
+      {{range .Sections}}
+        <a href="{{.Path}}"{{if eq $.Section.Path .Path}} aria-current="location"{{end}}>{{.ShortName}}</a>
+      {{end}}
+    </nav>
+  </header>
+  <main>
+    {{if .DetailPage}}
+      <a class="back" href="{{.Section.Path}}{{if gt .DetailPage 1}}?page={{.DetailPage}}{{end}}">← Back to {{.Section.ShortName}}</a>
+    {{end}}
+    <h1>{{template "title" .}}</h1>
+    {{if not .Available}}
+      <p class="status">Report storage is unavailable. Configure <code>ANTISTATIC_DATA_DIR</code> to enable collection.</p>
+    {{else}}
+      {{template "content" .}}
+    {{end}}
+  </main>
+</body>
+</html>
+
+{{define "time"}}<time datetime="{{.UTC.Format "2006-01-02T15:04Z"}}">{{.UTC.Format "2006-01-02 15:04"}}</time>{{end}}

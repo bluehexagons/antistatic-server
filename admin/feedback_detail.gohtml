@@ -1,0 +1,18 @@
+{{define "title"}}Feedback {{.Record.ID}}{{end}}
+{{define "content"}}
+  {{with .Record}}
+    <dl>
+      <dt>Time bucket (UTC)</dt><dd>{{template "time" .ServerTime}}</dd>
+      <dt>Version</dt><dd>{{.AppVersion}}</dd>
+      <dt>Category</dt><dd>{{.Category}}</dd>
+      {{if .RelatedReportID}}
+        <dt>Related report</dt>
+        <dd>{{with $.RelatedPath .RelatedReportID}}<a href="{{.}}"><code>{{$.Record.RelatedReportID}}</code></a>{{else}}<code>{{.RelatedReportID}}</code>{{end}}</dd>
+      {{end}}
+    </dl>
+    <article>
+      <h2 dir="auto">{{.Subject}}</h2>
+      <pre dir="auto">{{.Body}}</pre>
+    </article>
+  {{end}}
+{{end}}

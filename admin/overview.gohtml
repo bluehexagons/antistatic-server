@@ -1,0 +1,13 @@
+{{define "title"}}Overview{{end}}
+{{define "content"}}
+  {{if .Sections}}
+    <p>Retained records by collection. Times are rounded down to 15-minute intervals in UTC.</p>
+    <div class="cards">
+      {{range .Sections}}
+        <a class="card" href="{{.Path}}"><strong>{{.Name}}</strong><span>{{.Count}}</span></a>
+      {{end}}
+    </div>
+  {{else}}
+    <p class="status">No report collections are enabled in this game profile.</p>
+  {{end}}
+{{end}}

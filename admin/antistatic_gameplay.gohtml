@@ -1,0 +1,16 @@
+{{define "columns"}}
+  <th scope="col">Version</th>
+  <th scope="col">Mode</th>
+  <th scope="col">Stage</th>
+  <th scope="col">Characters</th>
+  <th scope="col">Result</th>
+  <th scope="col">Frames</th>
+{{end}}
+{{define "cells"}}
+  <td>{{.AppVersion}}</td>
+  <td>{{.Mode}}{{if .Online}} (online){{end}}</td>
+  <td>{{.Stage}}</td>
+  <td>{{.Character}} / {{.OpponentCharacter}}</td>
+  <td>{{.Result}}</td>
+  <td>{{.DurationFrames}}</td>
+{{end}}

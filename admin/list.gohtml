@@ -1,0 +1,37 @@
+{{define "title"}}{{.Section.Name}}{{end}}
+{{define "content"}}
+  {{if .Rows}}
+    <div class="summary">
+      <p>{{.First}}{{if ne .First .Last}}–{{.Last}}{{end}} of {{.Total}} retained · Newest first</p>
+      {{template "pages" .}}
+    </div>
+    <div class="table" role="region" aria-label="{{.Section.Name}}" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Time (UTC)</th>
+          {{template "columns" .}}
+        </tr></thead>
+        <tbody>
+          {{range .Rows}}
+            <tr>
+              <td>{{template "time" .ServerTime}}</td>
+              {{template "cells" .}}
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{template "pages" .}}
+  {{else}}
+    <p class="status">No records retained in this collection.</p>
+  {{end}}
+{{end}}
+
+{{define "pages"}}
+  {{if or .Newer .Older}}
+    <nav class="pages" aria-label="Report pages">
+      {{if .Newer}}<a rel="prev" href="{{.Section.Path}}?page={{.Newer}}">← Newer</a>{{end}}
+      {{if .Older}}<a rel="next" href="{{.Section.Path}}?page={{.Older}}">Older →</a>{{end}}
+    </nav>
+  {{end}}
+{{end}}

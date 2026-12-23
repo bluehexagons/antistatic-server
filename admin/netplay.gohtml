@@ -1,0 +1,10 @@
+{{define "columns"}}
+  <th scope="col">Report ID</th>
+  <th scope="col">Version</th>
+  <th scope="col">Event</th>
+{{end}}
+{{define "cells"}}
+  <td><code>{{.ID}}</code></td>
+  <td>{{.AppVersion}}</td>
+  <td>{{.Event}}</td>
+{{end}}

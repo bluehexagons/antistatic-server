@@ -1,0 +1,12 @@
+{{define "columns"}}
+  <th scope="col">Report ID</th>
+  <th scope="col">Version</th>
+  <th scope="col">Platform</th>
+  <th scope="col">Reason</th>
+{{end}}
+{{define "cells"}}
+  <td><a href="/admin/crash/{{.ID}}"><code>{{.ID}}</code></a></td>
+  <td>{{.AppVersion}}</td>
+  <td>{{.Platform}} / {{.Arch}}</td>
+  <td>{{.ReasonCode}}</td>
+{{end}}

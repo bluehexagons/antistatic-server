@@ -1,0 +1,12 @@
+{{define "columns"}}
+  <th scope="col">Subject</th>
+  <th scope="col">Category</th>
+  <th scope="col">Report ID</th>
+  <th scope="col">Version</th>
+{{end}}
+{{define "cells"}}
+  <td class="subject"><a href="/admin/feedback/{{.ID}}"><bdi>{{.Subject}}</bdi></a></td>
+  <td>{{.Category}}</td>
+  <td><a href="/admin/feedback/{{.ID}}"><code>{{.ID}}</code></a></td>
+  <td>{{.AppVersion}}</td>
+{{end}}
