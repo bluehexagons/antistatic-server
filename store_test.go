@@ -16,8 +16,9 @@ import (
 
 type faultAppendFile struct {
 	*os.File
-	write func([]byte) (int, error)
-	sync  func() error
+	write    func([]byte) (int, error)
+	sync     func() error
+	truncate func(int64) error
 }
 
 func (f *faultAppendFile) Write(payload []byte) (int, error) {
@@ -32,6 +33,13 @@ func (f *faultAppendFile) Sync() error {
 		return f.sync()
 	}
 	return f.File.Sync()
+}
+
+func (f *faultAppendFile) Truncate(size int64) error {
+	if f.truncate != nil {
+		return f.truncate(size)
+	}
+	return f.File.Truncate(size)
 }
 
 func validCrashRequest(eventID string) crashRequest {
@@ -579,6 +587,99 @@ func TestReportStoreAppendRollsBackFailures(t *testing.T) {
 			}
 			if !strings.HasSuffix(string(data), "\n") {
 				t.Fatalf("record after rollback was concatenated with a fragment: %q", data)
+			}
+		})
+	}
+}
+
+func TestReportStoreRetriesFailedRollbackBeforeChangingCollection(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		completeLine bool
+		compactFirst bool
+	}{
+		{name: "append after partial write"},
+		{name: "compact after sync failure", completeLine: true, compactFirst: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, err := newReportStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.Close)
+			originalID, _, err := store.appendCrash(validCrashRequest("random-event-original"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			openNormally := store.openAppend
+			writeFailed := errors.New("injected append failure")
+			failNextAppend := true
+			truncateFailed := errors.New("injected truncate failure")
+			store.openAppend = func(path string) (appendFile, error) {
+				file, err := openReportAppend(path)
+				if err != nil {
+					return nil, err
+				}
+				return &faultAppendFile{
+					File: file,
+					write: func(payload []byte) (int, error) {
+						if failNextAppend && !test.completeLine {
+							failNextAppend = false
+							written, err := file.Write(payload[:len(payload)/2])
+							return written, errors.Join(err, writeFailed)
+						}
+						return file.Write(payload)
+					},
+					sync: func() error {
+						if failNextAppend {
+							failNextAppend = false
+							return writeFailed
+						}
+						return file.Sync()
+					},
+					truncate: func(int64) error { return truncateFailed },
+				}, nil
+			}
+			if _, _, err := store.appendCrash(validCrashRequest("random-event-failed")); !errors.Is(err, writeFailed) || !errors.Is(err, truncateFailed) {
+				t.Fatalf("failed append = %v, want write and truncate errors", err)
+			}
+
+			records, err := store.crashes()
+			if err != nil || len(records) != 1 || records[0].ID != originalID {
+				t.Fatalf("records before rollback = %+v, %v, want the original record", records, err)
+			}
+
+			// New writes and compaction must leave the collection alone while
+			// the previous write still needs to be rolled back.
+			path := store.collectionPath(crashCollection)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := store.appendCrash(validCrashRequest("random-event-blocked")); !errors.Is(err, truncateFailed) {
+				t.Fatalf("append with an unfinished rollback = %v, want truncate error", err)
+			}
+			if err := store.Compact(time.Now()); !errors.Is(err, truncateFailed) {
+				t.Fatalf("compaction with an unfinished rollback = %v, want truncate error", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("collection changed while rollback was failing, read error = %v", err)
+			}
+
+			store.openAppend = openNormally
+			if test.compactFirst {
+				if err := store.Compact(time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nextID, _, err := store.appendCrash(validCrashRequest("random-event-next"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, err = store.crashes()
+			if err != nil || len(records) != 2 || records[0].ID != originalID || records[1].ID != nextID {
+				t.Fatalf("records after retry = %+v, %v, want the two successful writes", records, err)
 			}
 		})
 	}

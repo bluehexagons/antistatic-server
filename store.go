@@ -208,6 +208,7 @@ type reportStore struct {
 	dedupe         map[storeCollection]map[string]dedupeEntry
 	counts         map[storeCollection]int
 	needsSeparator map[storeCollection]bool
+	rollbackSize   map[storeCollection]int64
 	netplayMu      sync.Mutex
 	netplayIDs     map[string]struct{}
 	netplayPending map[string]struct{}
@@ -242,6 +243,7 @@ func newReportStoreForFeatures(root string, features FeatureConfig) (*reportStor
 		dedupe:         make(map[storeCollection]map[string]dedupeEntry),
 		counts:         make(map[storeCollection]int),
 		needsSeparator: make(map[storeCollection]bool),
+		rollbackSize:   make(map[storeCollection]int64),
 		netplayIDs:     make(map[string]struct{}),
 		netplayPending: make(map[string]struct{}),
 		netplayQueue:   make(chan netplayRecord, netplayQueueSize),
@@ -344,6 +346,9 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 	if line.Len() > maxStoreLineBytes {
 		return errors.New("stored record is too large")
 	}
+	if err := s.finishAppendRollbackLocked(collection); err != nil {
+		return err
+	}
 	path := s.collectionPath(collection)
 	info, err := os.Stat(path)
 	if err != nil {
@@ -377,15 +382,19 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 		// Include the separator in the same write and rollback as the report.
 		payload = append([]byte{'\n'}, payload...)
 	}
-	written, writeErr := file.Write(payload)
-	if writeErr != nil || written != len(payload) {
-		if writeErr == nil {
-			writeErr = io.ErrShortWrite
-		}
-		return rollbackAppend(file, originalSize, writeErr)
+	written, err := file.Write(payload)
+	if err == nil && written != len(payload) {
+		err = io.ErrShortWrite
 	}
-	if err := file.Sync(); err != nil {
-		return rollbackAppend(file, originalSize, err)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err != nil {
+		rollbackErr := rollbackAppend(file, originalSize)
+		if rollbackErr != nil {
+			s.rollbackSize[collection] = originalSize
+		}
+		return errors.Join(err, rollbackErr)
 	}
 	delete(s.needsSeparator, collection)
 	maps.Copy(s.eventDigests[collection], digests)
@@ -393,10 +402,30 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 	return nil
 }
 
-func rollbackAppend(file appendFile, originalSize int64, cause error) error {
-	truncateErr := file.Truncate(originalSize)
-	syncErr := file.Sync()
-	return errors.Join(cause, truncateErr, syncErr)
+func rollbackAppend(file appendFile, originalSize int64) error {
+	if err := file.Truncate(originalSize); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// finishAppendRollbackLocked restores the file before an append or rewrite
+// can commit anything after a failed write.
+func (s *reportStore) finishAppendRollbackLocked(collection storeCollection) error {
+	size, pending := s.rollbackSize[collection]
+	if !pending {
+		return nil
+	}
+	file, err := s.openAppend(s.collectionPath(collection))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := rollbackAppend(file, size); err != nil {
+		return err
+	}
+	delete(s.rollbackSize, collection)
+	return nil
 }
 
 // appendReport stores a client's report, or finds the one already stored for
@@ -584,17 +613,21 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 	if err != nil {
 		return err
 	}
+	size := info.Size()
+	if committedSize, pending := s.rollbackSize[collection]; pending {
+		size = min(size, committedSize)
+	}
 	// Include the byte before the window. If it is a newline, the first
 	// record inside the window is complete and must survive compaction.
-	offset := max(0, info.Size()-s.limits.bytes-1)
+	offset := max(0, size-s.limits.bytes-1)
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
 
 	// One extra byte distinguishes a maximum-size final line without a
 	// newline from an oversized record that fills the buffer.
-	reader := bufio.NewReaderSize(io.LimitReader(file, info.Size()-offset), maxStoreLineBytes+1)
-	if info.Size() > s.limits.bytes {
+	reader := bufio.NewReaderSize(io.LimitReader(file, size-offset), maxStoreLineBytes+1)
+	if size > s.limits.bytes {
 		if _, _, err := readStoreLine(reader); err != nil && err != io.EOF {
 			return err
 		}
@@ -658,6 +691,9 @@ func readStoreLine(reader *bufio.Reader) ([]byte, bool, error) {
 // that fit within limits, dropping expired and malformed ones, then rebuilds
 // what the store remembers about them.
 func rewriteRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, limits storeLimits) error {
+	if err := s.finishAppendRollbackLocked(collection); err != nil {
+		return err
+	}
 	records, err := readRecordsLocked[T, P](s, collection, now, limits)
 	if err != nil {
 		return err
