@@ -207,6 +207,7 @@ type reportStore struct {
 	mu             sync.Mutex
 	dedupe         map[storeCollection]map[string]dedupeEntry
 	counts         map[storeCollection]int
+	needsSeparator map[storeCollection]bool
 	netplayMu      sync.Mutex
 	netplayIDs     map[string]struct{}
 	netplayPending map[string]struct{}
@@ -240,6 +241,7 @@ func newReportStoreForFeatures(root string, features FeatureConfig) (*reportStor
 		enabled:        make(map[storeCollection]bool),
 		dedupe:         make(map[storeCollection]map[string]dedupeEntry),
 		counts:         make(map[storeCollection]int),
+		needsSeparator: make(map[storeCollection]bool),
 		netplayIDs:     make(map[string]struct{}),
 		netplayPending: make(map[string]struct{}),
 		netplayQueue:   make(chan netplayRecord, netplayQueueSize),
@@ -331,6 +333,9 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 	if !s.enabled[collection] {
 		return errCollectionDisabled
 	}
+	if _, ready := s.counts[collection]; !ready {
+		return errors.New("report collection could not be read at startup")
+	}
 	digests := make(map[string]string, 1)
 	var line bytes.Buffer
 	if err := encodeRecord[T, P](s, newStoreEncoder(&line), collection, record, digests); err != nil {
@@ -344,7 +349,11 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 	if err != nil {
 		return err
 	}
-	if s.counts[collection] >= s.limits.records || info.Size()+int64(line.Len()) > s.limits.bytes {
+	size := int64(line.Len())
+	if s.needsSeparator[collection] {
+		size++
+	}
+	if s.counts[collection] >= s.limits.records || info.Size()+size > s.limits.bytes {
 		stored := s.counts[collection]
 		if err := rewriteRecordsLocked[T, P](s, collection, s.now(), s.limits.trimmed()); err != nil {
 			return err
@@ -363,8 +372,13 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 		return err
 	}
 	defer file.Close()
-	written, writeErr := file.Write(line.Bytes())
-	if writeErr != nil || written != line.Len() {
+	payload := line.Bytes()
+	if s.needsSeparator[collection] {
+		// Include the separator in the same write and rollback as the report.
+		payload = append([]byte{'\n'}, payload...)
+	}
+	written, writeErr := file.Write(payload)
+	if writeErr != nil || written != len(payload) {
 		if writeErr == nil {
 			writeErr = io.ErrShortWrite
 		}
@@ -373,6 +387,7 @@ func appendRecordLocked[T any, P recordPointer[T]](s *reportStore, collection st
 	if err := file.Sync(); err != nil {
 		return rollbackAppend(file, originalSize, err)
 	}
+	delete(s.needsSeparator, collection)
 	maps.Copy(s.eventDigests[collection], digests)
 	s.counts[collection]++
 	return nil
@@ -569,16 +584,20 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 	if err != nil {
 		return err
 	}
-	offset := max(0, info.Size()-s.limits.bytes)
+	// Include the byte before the window. If it is a newline, the first
+	// record inside the window is complete and must survive compaction.
+	offset := max(0, info.Size()-s.limits.bytes-1)
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
 
 	// One extra byte distinguishes a maximum-size final line without a
 	// newline from an oversized record that fills the buffer.
-	reader := bufio.NewReaderSize(io.LimitReader(file, s.limits.bytes), maxStoreLineBytes+1)
-	if offset > 0 {
-		_, _, _ = readStoreLine(reader) // The bounded read may begin in the middle of a record.
+	reader := bufio.NewReaderSize(io.LimitReader(file, info.Size()-offset), maxStoreLineBytes+1)
+	if info.Size() > s.limits.bytes {
+		if _, _, err := readStoreLine(reader); err != nil && err != io.EOF {
+			return err
+		}
 	}
 	type sizedRecord struct {
 		record T
@@ -644,8 +663,42 @@ func rewriteRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection 
 		return err
 	}
 	if err := writeRecordsLocked[T, P](s, collection, records); err != nil {
+		// On startup there is no index yet. Even if a replacement file
+		// cannot be written, the records we read still count toward limits
+		// and must suppress netplay retries. A failed later trim, however,
+		// leaves the existing file and its full index intact.
+		if _, ready := s.counts[collection]; !ready {
+			partial, tailErr := unterminatedStoreLine(s.collectionPath(collection))
+			if tailErr != nil {
+				return errors.Join(err, tailErr)
+			}
+			s.needsSeparator[collection] = partial
+			indexRecordsLocked[T, P](s, collection, records)
+		}
 		return err
 	}
+	delete(s.needsSeparator, collection)
+	indexRecordsLocked[T, P](s, collection, records)
+	// Rename already changed the live file even if directory sync fails.
+	return syncParentDirectory(s.collectionPath(collection))
+}
+
+func unterminatedStoreLine(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return false, err
+	}
+	var last [1]byte
+	_, err = file.ReadAt(last[:], info.Size()-1)
+	return last[0] != '\n', err
+}
+
+func indexRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, records []T) {
 	s.counts[collection] = len(records)
 	s.netplayMu.Lock()
 	defer s.netplayMu.Unlock()
@@ -661,7 +714,6 @@ func rewriteRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection 
 			s.dedupe[collection][header.EventID] = dedupeEntry{ID: header.ID, Time: header.ServerTime}
 		}
 	}
-	return nil
 }
 
 func writeRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, records []T) error {
@@ -677,6 +729,10 @@ func writeRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection st
 			os.Remove(temp.Name())
 		}
 	}()
+	// A stale temporary file can predate the current permissions.
+	if err := temp.Chmod(0o600); err != nil {
+		return err
+	}
 	writer := bufio.NewWriter(temp)
 	encoder := newStoreEncoder(writer)
 	digests := make(map[string]string, len(records))
@@ -698,12 +754,6 @@ func writeRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection st
 		return err
 	}
 	s.eventDigests[collection] = digests
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-	if err := syncParentDirectory(path); err != nil {
-		return err
-	}
 	ok = true
 	return nil
 }

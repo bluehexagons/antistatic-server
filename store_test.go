@@ -778,4 +778,85 @@ func TestReportCountBeforeCompactionAppliesRecordLimit(t *testing.T) {
 	}
 }
 
+func TestFailedStartupCompactionPreservesAppendAndDeduplication(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "netplay.jsonl")
+	first := netplayRecord{
+		recordHeader: recordHeader{ID: "nr-0000000000000001", ServerTime: roundedStoreTime(time.Now())},
+		Event:        "match_connected",
+	}
+	line, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(line, "\n{\"id\":"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := newReportStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	if got := store.counts[netplayCollection]; got != 1 {
+		t.Errorf("startup count = %d, want 1", got)
+	}
+	second := first
+	second.ID = "nr-0000000000000002"
+	openNormally := store.openAppend
+	store.openAppend = func(path string) (appendFile, error) {
+		return nil, errors.New("injected open failure")
+	}
+	if err := store.appendNetplay(second); err == nil {
+		t.Fatal("faulted append succeeded")
+	}
+	store.openAppend = openNormally
+	for _, record := range []netplayRecord{second, first} {
+		if err := store.appendNetplay(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() {
+		t.Helper()
+		records, err := store.netplay()
+		if err != nil || len(records) != 2 || records[0].ID != first.ID || records[1].ID != second.ID {
+			t.Errorf("netplay records = %+v, %v, want both reports once in order", records, err)
+		}
+	}
+	check()
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Compact(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestReportStoreRetainsCompleteLinesAtReadLimit(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	line := fmt.Sprintf(`{"id":"latest","server_time":%q}`+"\n", roundedStoreTime(time.Now()).Format(time.RFC3339))
+	path := store.collectionPath(crashCollection)
+	store.limits.bytes = int64(len(line))
+	for _, prefix := range []string{"\n", "older\n", "older"} {
+		if err := os.WriteFile(path, []byte(prefix+line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		records, err := store.crashes()
+		want := 0
+		if strings.HasSuffix(prefix, "\n") {
+			want = 1
+		}
+		if err != nil || len(records) != want {
+			t.Errorf("prefix %q: got %d records, %v, want %d", prefix, len(records), err, want)
+		}
+	}
+}
+
 var _ appendFile = (*faultAppendFile)(nil)

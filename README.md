@@ -424,6 +424,10 @@ A record dated ahead of the server's clock is kept until a later record expires,
 so starting before the clock synchronizes does not delete stored reports.
 Compaction needs free disk space for a copy of each file. If it fails, the
 server logs the error, keeps running, and tries again five minutes later.
+If startup can read a collection but cannot rewrite it, the server still
+tracks its record count and netplay IDs. New reports can be appended while
+there is room. A collection that could not be read at startup rejects writes
+until a retry reads it successfully.
 
 Records contain only a random server report ID, a server time rounded to 15
 minutes, app version, and the documented typed fields. The store never adds
