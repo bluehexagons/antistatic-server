@@ -72,10 +72,12 @@ func TestUnconfirmedAccountMatchIsStillASearch(t *testing.T) {
 
 func TestAdminShowsMatchmaking(t *testing.T) {
 	handler, lobby := newTestService(t)
-	empty := adminPage(handler, "/admin/matchmaking").Body.String()
-	for _, want := range []string{"Nobody has searched", "No search has ended", "None recorded", "Americas community queue"} {
-		if !strings.Contains(empty, want) {
-			t.Errorf("page without players is missing %q", want)
+	for target, want := range map[string]string{
+		"/admin/queues": "Nobody has searched", "/admin/matchmaking": "No search has ended",
+		"/admin/results": "None recorded", "/admin/hours": "Americas community queue",
+	} {
+		if !strings.Contains(adminPage(handler, target).Body.String(), want) {
+			t.Errorf("%s without players is missing %q", target, want)
 		}
 	}
 
@@ -92,30 +94,38 @@ func TestAdminShowsMatchmaking(t *testing.T) {
 	reported := decodeReportID(t, serveMatchmakingRequestWithToken(lobby, http.MethodPost, "/1.2.3/matchmaking/default/SecretTicketB/45860/report",
 		"198.51.100.11:32000", gameReportRequest{Event: "match_sim_desync"}, host.Token))
 
-	for _, target := range []string{"/admin/matchmaking", "/admin/matchmaking?window=14d"} {
+	times := []string{
+		"<dt>Searches started</dt><dd>5<", "<dt>Players matched</dt><dd>100%<", "<dt>90% matched within</dt><dd>≤ 5 s<",
+	}
+	for target, wanted := range map[string][]string{
+		"/admin/":                       {"Searching now</a></dt><dd>3<", "Matches, 24 hours</a></dt><dd>1<"},
+		"/admin/matchmaking":            append([]string{"Matched: 2 · Left without a match: 0"}, times...),
+		"/admin/matchmaking?window=14d": append([]string{"Matched: 2 · Left without a match: 0"}, times...),
+		"/admin/matchmaking?view=table": append([]string{"Left without a match</th>"}, times...),
+		"/admin/queues":                 {"<dt>Searching now</dt><dd>3<", "<dt>Matches being introduced</dt><dd>1<", "<td>default</td>", "<td>1.2.3</td>"},
+		"/admin/queues?q=default+1.2.3": {"<td>default</td>", "1 entry matching"},
+		"/admin/results":                {"<code>match_sim_desync</code>", "<code>" + reported + "</code>"},
+		"/admin/hours":                  {"Matched: 2 · Left without a match: 0"},
+		"/admin/hours?view=table":       {"<td>23:00</td>"},
+	} {
 		page := adminPage(handler, target)
 		shown := page.Body.String()
 		if page.Code != http.StatusOK {
 			t.Fatalf("%s = %d: %s", target, page.Code, shown)
 		}
-		for _, want := range []string{
-			"<strong>Searching now</strong><span>3<", "<strong>Matches being introduced</strong><span>1<",
-			"<strong>Searches started</strong><span>5<", "<strong>Players matched</strong><span>100%<",
-			"<strong>90% matched within</strong><span>≤ 5 s<", "Matched: 2 · Left without a match: 0",
-			`<code>match_sim_desync</code></td><td class="number">1<`, reported, "<td>default</td>", "<td>1.2.3</td>",
-		} {
+		for _, want := range wanted {
 			if !strings.Contains(shown, want) {
 				t.Errorf("%s is missing %q", target, want)
 			}
-		}
-		if count := strings.Count(shown, "<td>Match by Code</td>"); count != 1 {
-			t.Errorf("%s lists %d queues for friends, want 1", target, count)
 		}
 		for _, private := range []string{"SecretTicket", "alpha1", "ALPHA1", "198.51.100", host.Token} {
 			if strings.Contains(shown, private) {
 				t.Errorf("%s shows %q", target, private)
 			}
 		}
+	}
+	if count := strings.Count(adminPage(handler, "/admin/queues").Body.String(), "<td>Match by Code</td>"); count != 1 {
+		t.Errorf("%d queues for friends are listed, want 1", count)
 	}
 	if got := adminPage(handler, "/admin/matchmaking?window=1h").Code; got != http.StatusBadRequest {
 		t.Errorf("hourly activity for a single hour = %d, want 400", got)

@@ -31,9 +31,11 @@ The main source-level customization points are:
 | `antistatic_matchmaking.go`        | Typed ticket metadata, metadata validation, compatible-ticket selection, and participant role assignment |
 | `antistatic_reports.go`            | Game-specific gameplay metric request, validation, and ingestion                                         |
 | `admin/antistatic_gameplay.gohtml` | Game-specific retained gameplay record presentation                                                      |
+| `antistatic_admin.go`              | The gameplay record text that the filter of the admin UI searches                                        |
 | `antistatic_accounts.go`           | Account-backed quick play, which stays off until its API is configured                                   |
 | `antistatic_public.go`             | Landing-page assets, game homepage/store links, and icon under `public/antistatic.*`                     |
 | `admin.go`, `admin/`               | Generic report navigation plus crash, feedback, performance, and outcome presentation                    |
+| `admin/style.css`                  | Admin colors, which follow the landing page and are set at the top of the file                           |
 | `admin_*.go`, `traffic.go`         | Generic server pages in the admin UI and the traffic statistics behind them                              |
 | `log_history.go`                   | The part of the server log that the admin UI shows                                                       |
 | `store.go`                         | Persisted record shapes, retention, deduplication, and collection registration                           |

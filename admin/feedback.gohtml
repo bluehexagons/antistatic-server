@@ -5,8 +5,8 @@
   <th scope="col">Version</th>
 {{end}}
 {{define "cells"}}
-  <td class="subject"><a href="/admin/feedback/{{.ID}}"><bdi>{{.Subject}}</bdi></a></td>
+  <td class="text"><a href="/admin/feedback/{{.ID}}"><bdi>{{.Subject}}</bdi></a></td>
   <td>{{.Category}}</td>
-  <td><a href="/admin/feedback/{{.ID}}"><code>{{.ID}}</code></a></td>
+  <td><code>{{.ID}}</code></td>
   <td>{{.AppVersion}}</td>
 {{end}}

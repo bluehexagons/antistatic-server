@@ -1,0 +1,58 @@
+{{define "title"}}Time of day{{end}}
+{{define "about"}}<p>The last 14 days combined by UTC hour, for all queues.</p>{{end}}
+{{define "controls"}}{{template "choice" .View}}{{end}}
+{{define "content"}}
+  {{if eq .View.Value "chart"}}
+    <div class="tall">{{template "chart" .Searches}}</div>
+    {{if .Events}}
+      <section class="panel">
+        <h2>Community queue events</h2>
+        <div class="scroll" role="region" aria-label="Community queue events" tabindex="0">
+          <table>
+            <thead><tr>
+              <th scope="col">Event</th>
+              <th scope="col">Region</th>
+              <th scope="col">Starts (UTC)</th>
+              <th scope="col">Ends (UTC)</th>
+              <th scope="col">Status</th>
+            </tr></thead>
+            <tbody>
+              {{range .Events}}<tr><td>{{.Name}}</td><td>{{.Region}}</td><td>{{template "time" .StartsAtUTC}}</td><td>{{template "time" .EndsAtUTC}}</td><td>{{if .Active}}<span class="tag good">Active</span>{{else}}Upcoming{{end}}</td></tr>{{end}}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {{end}}
+  {{else}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Activity by hour" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col">Hour (UTC)</th>
+            <th scope="col" class="number">Searches</th>
+            <th scope="col" class="number">Matches</th>
+            <th scope="col" class="number">Average wait</th>
+            <th scope="col" class="number">Connected</th>
+            <th scope="col" class="number">Failed</th>
+            <th scope="col" class="number">Canceled</th>
+            <th scope="col" class="number">Expired</th>
+          </tr></thead>
+          <tbody>
+            {{range .Hours}}
+              <tr>
+                <td>{{.Start.Format "15:04"}}</td>
+                <td class="number">{{count .Attempts}}</td>
+                <td class="number">{{count .Matches}}</td>
+                <td class="number">{{.AverageWait}}</td>
+                <td class="number">{{count .MatchSuccesses}}</td>
+                <td class="number">{{count .MatchFailures}}</td>
+                <td class="number">{{count .QueueCancellations}}</td>
+                <td class="number">{{count .QueueExpirations}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {{end}}
+{{end}}

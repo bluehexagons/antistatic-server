@@ -1,9 +1,9 @@
 {{define "chart"}}
-  <figure class="chart">
+  <figure class="panel chart">
     <figcaption>
-      <strong>{{.Title}}</strong>
+      <h2>{{if .Link}}<a href="{{.Link}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</h2>
       {{if gt (len .Series) 1}}
-        <ul class="legend">{{range .Series}}<li><svg aria-hidden="true"><rect class="{{.Class}}" width="100%" height="100%" rx="2"/></svg>{{.Name}}</li>{{end}}</ul>
+        <ul class="legend">{{range .Series}}<li>{{template "swatch" .Class}}{{.Name}}</li>{{end}}</ul>
       {{end}}
     </figcaption>
     <div class="plot">
@@ -12,7 +12,7 @@
         <text x="100%" y="{{.ScaleAt}}%">{{.Half}}</text>
         <text x="100%" y="100%">0</text>
       </svg>
-      <svg class="columns" role="img" aria-label="{{.Title}} over time. The table below has the same numbers.">
+      <svg class="columns" role="img" aria-label="{{.Title}}: a chart from {{.From}} to {{.To}} UTC, up to {{.Top}}">
         <line x1="0" x2="100%" y1="{{.ScaleTop}}%" y2="{{.ScaleTop}}%"/>
         <line x1="0" x2="100%" y1="{{.ScaleAt}}%" y2="{{.ScaleAt}}%"/>
         {{range $column := .Columns}}
@@ -24,7 +24,9 @@
         {{end}}
         <line class="base" x1="0" x2="100%" y1="100%" y2="100%"/>
       </svg>
-      <div class="span"><span>{{.From}}</span><span>{{.Middle}}</span><span>{{.To}}</span></div>
+      <div class="span"><span>{{.From}}</span><span>{{.Middle}}</span><span>{{.To}} UTC</span></div>
     </div>
   </figure>
 {{end}}
+
+{{define "swatch"}}<svg class="swatch" aria-hidden="true"><rect class="{{.}}" width="100%" height="100%" rx="2"/></svg>{{end}}

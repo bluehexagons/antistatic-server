@@ -1,0 +1,58 @@
+{{define "title"}}Match results{{end}}
+{{define "about"}}<p>What clients reported about their matches. Each player reports separately, and some never do.</p>{{end}}
+{{define "controls"}}{{template "choice" .Windows}}{{end}}
+{{define "content"}}
+  <dl class="figures">
+    <div><dt>Connections reported</dt><dd>{{count .Total.ConnectionReports}}</dd></div>
+    <div><dt>Succeeded</dt><dd>{{percent .Total.MatchSuccesses .Total.ConnectionReports}}</dd></div>
+    <div><dt>Failed</dt><dd>{{count .Total.MatchFailures}}</dd></div>
+  </dl>
+  <div class="columns">
+    <section class="panel">
+      <h2>Reports</h2>
+      <table class="bars">
+        <thead><tr>
+          <th scope="col">Event</th>
+          <th scope="col" class="wide"><span class="hidden">Share</span></th>
+          <th scope="col" class="number">Count</th>
+        </tr></thead>
+        <tbody>
+          {{range .Reports}}
+            <tr>
+              <td><code>{{.Event}}</code></td>
+              <td><svg class="bar" aria-hidden="true"><rect class="requests" width="{{.Width}}%" height="100%"/></svg></td>
+              <td class="number">{{count .Count}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </section>
+    <section class="panel">
+      <h2>Latest game and server errors</h2>
+      {{if .GameErrors}}
+        <div class="scroll" role="region" aria-label="Latest game and server errors" tabindex="0">
+          <table>
+            <thead><tr>
+              <th scope="col">Time (UTC)</th>
+              <th scope="col">Error</th>
+              <th scope="col">Report ID</th>
+            </tr></thead>
+            <tbody>
+              {{range .GameErrors}}
+                {{$id := .ReportID}}
+                <tr>
+                  <td>{{template "time" .Time}}</td>
+                  <td><code>{{.Code}}</code></td>
+                  <td>{{with $.RelatedPath $id}}<a href="{{.}}"><code>{{$id}}</code></a>{{else}}{{with $id}}<code>{{.}}</code>{{else}}–{{end}}{{end}}</td>
+                </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      {{else}}
+        <p class="empty">None recorded.</p>
+      {{end}}
+      <p class="note">Whichever time is chosen, these are the latest. Times are rounded down to 15 minutes, and a report ID is the one that the player was shown.</p>
+    </section>
+  </div>
+{{end}}

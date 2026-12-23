@@ -4,7 +4,7 @@
   <th scope="col">Stage</th>
   <th scope="col">Characters</th>
   <th scope="col">Result</th>
-  <th scope="col">Frames</th>
+  <th scope="col" class="number">Frames</th>
 {{end}}
 {{define "cells"}}
   <td>{{.AppVersion}}</td>
@@ -12,5 +12,5 @@
   <td>{{.Stage}}</td>
   <td>{{.Character}} / {{.OpponentCharacter}}</td>
   <td>{{.Result}}</td>
-  <td>{{.DurationFrames}}</td>
+  <td class="number">{{count .DurationFrames}}</td>
 {{end}}

@@ -81,8 +81,10 @@ conspicuous files:
   compatible-ticket policy, and host/client role assignment.
 - `antistatic_reports.go` owns the game-specific gameplay metric schema,
   validation, and ingestion handler.
-- `admin/antistatic_gameplay.gohtml` defines the retained gameplay columns.
-- `antistatic_public.go` owns the landing page's branding and links.
+- `admin/antistatic_gameplay.gohtml` defines the retained gameplay columns, and
+  `antistatic_admin.go` the text that their filter searches.
+- `antistatic_public.go` owns the landing page's branding and links, and the icon
+  that the admin pages also show.
 - `antistatic_accounts.go` owns account-backed quick play.
 
 The generic lobby lifecycle, peer endpoint disclosure, ticket ownership,
@@ -450,11 +452,12 @@ queue before closing the store.
 
 The dependency-free admin UI is under `/admin/`. Its
 [server pages](#admin-server-pages) are always available. Report collections appear
-only when the game profile enables them. Select a collection to browse retained
-records in groups of 500, newest first. Times are shown in 15-minute UTC buckets.
-Crash and feedback details link back to the page containing that record.
-Feedback can link to related crash or feedback reports when their views
-are enabled. A link to a report that has expired returns 404.
+only when the game profile enables them. Select a collection to browse and filter
+retained records in groups of 50, newest first. Times are shown in 15-minute UTC
+buckets. Crash and feedback details lead to the next newer and older report, and
+back to the page containing that record. Feedback can link to related crash or
+feedback reports when their views are enabled. A link to a report that has
+expired returns 404.
 
 The bare `/admin` URL redirects to `/admin/` before
 challenging for credentials so the Basic authentication scope stays under
@@ -486,27 +489,39 @@ logged or shared. Coordination responses use `Cache-Control: no-store`.
 These pages work without `ANTISTATIC_DATA_DIR`. Their data is in memory, so it
 starts over with the process, and every time is in UTC.
 
-- **Overview** starts with the current searches, lobbies, match and error rates
-  and the latest warnings and errors. It also has the size of each report
-  collection, how much of the [in-memory limits](#operational-limits) is in use
-  and the totals that `/health` counts.
-- **Traffic** shows requests, the error rate and 4xx and 5xx responses over the
-  last hour, 24 hours or 14 days. Since startup, it also lists errors by cause
-  with their messages, and the response times and error rate of each route.
-  Successful health checks count toward their route but not toward the rates
-  and charts, where frequent monitoring would hide errors.
-- **Matchmaking** shows who is searching now, how many searches ended with and
-  without a match, how long players waited in each case, and what clients
-  reported about their matches, over the last 24 hours or 14 days. It also has
-  each queue by client and peer version, recent game errors with their report
-  IDs, activity by UTC hour and the community events. All friend codes share one
-  row, and hours with few players are not hidden as they are on `/health`.
-- **404s** lists the missing URLs that were requested, by count or latest
-  first. It leaves out query strings and shows lobby keys and ticket IDs as
-  `{key}` and `{ticket}`. When the list is full, a new URL replaces the one that
-  has gone longest without a request.
+- **Overview** starts with what needs attention: server errors in the last hour,
+  [in-memory limits](#operational-limits) that are at least 80% full and report
+  collections that can't be read. Below are the current searches and lobbies,
+  match and error rates, the last 24 hours as charts, the latest warnings and
+  errors, and the size of each report collection.
+- **Health** shows how much of each in-memory limit is in use and the totals that
+  `/health` counts.
 - **Log** has the latest 250 routine messages and the latest 250 warnings and
   errors from the [server log](#logging), including stack traces.
+- **Requests** charts requests, the error rate and 4xx and 5xx responses over the
+  last hour, 24 hours or 14 days. Successful health checks are left out, because
+  frequent monitoring would hide errors.
+- **Errors** lists the causes of error responses since startup with their
+  messages.
+- **Missing URLs** lists what was answered with 404, by count or latest first. It
+  leaves out query strings and shows lobby keys and ticket IDs as `{key}` and
+  `{ticket}`. When the list is full, a new URL replaces the one that has gone
+  longest without a request.
+- **Routes** has the requests, error rate and response times of each route since
+  startup, including health checks.
+- **Queue times** shows how many searches ended with and without a match and how
+  long players waited in each case, over the last 24 hours or 14 days.
+- **Queues** shows who is searching now, and what became of the searches in each
+  queue by client and peer version. All friend codes share one row.
+- **Match results** has what clients reported about their matches, and the latest
+  game errors with links to their netplay reports.
+- **Time of day** combines 14 days of activity by UTC hour, next to the community
+  events. Hours with few players are not hidden as they are on `/health`.
+
+Charts have a table view with the same numbers. The filter of a list finds the
+entries that contain every given word. Filters, time windows and other choices
+are part of the address, so a view can be bookmarked. The pages use no scripts,
+and show the state from when they were loaded.
 
 None of this includes client addresses or user agents. Requests to the separate
 port 80 listener that `-autocert` opens with `-nohttp` are not counted.

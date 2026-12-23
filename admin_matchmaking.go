@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
-var adminMatchmakingTemplate = adminTemplate("admin/chart.gohtml", "admin/matchmaking.gohtml")
-
-const maxAdminQueues = 100
+var (
+	adminQueueTimesTemplate   = adminTemplate("admin/chart.gohtml", "admin/queue_times.gohtml")
+	adminQueuesTemplate       = adminTemplate("admin/listing.gohtml", "admin/queues.gohtml")
+	adminMatchResultsTemplate = adminTemplate("admin/match_results.gohtml")
+	adminHoursTemplate        = adminTemplate("admin/chart.gohtml", "admin/hours.gohtml")
+)
 
 // adminQueue is what the operator sees of a queue. All pairs of friends share
 // one, because the name of theirs contains both of their codes.
@@ -92,27 +95,6 @@ func (q adminQueue) LastActive() time.Time {
 	return q.lastActive
 }
 
-type adminMatchmakingData struct {
-	adminPageData
-	Searching, MatchCount int
-	OldestWait            time.Duration
-	Windows               []adminWindow
-	Window                adminWindow
-	Total                 adminActivity
-	Periods               []adminActivity
-	Searches              adminChart
-	MatchedMedian         string
-	MatchedP90            string
-	UnmatchedMedian       string
-	Waits                 []adminWait
-	Reports               []adminReportCount
-	Queues                []adminQueue
-	HiddenQueues          int
-	Hours                 []adminActivity
-	Events                []recurringQueueEvent
-	GameErrors            []recentGameError
-}
-
 type adminActivity struct {
 	activityBucket
 }
@@ -137,6 +119,7 @@ type adminWait struct {
 type adminReportCount struct {
 	Event string
 	Count int64
+	Width float64 // In percent of the highest count.
 }
 
 func newAdminWaits(matched, unmatched queueWaits) []adminWait {
@@ -165,63 +148,125 @@ func newAdminWaits(matched, unmatched queueWaits) []adminWait {
 	return waits
 }
 
-func (admin *adminServer) matchmaking(w http.ResponseWriter, r *http.Request, page adminPageData) {
-	// Activity is counted by the hour, which leaves out the shortest window.
-	windows := adminWindows[1:]
-	window, ok := adminWindowChoice(w, r, windows)
-	if !ok {
+// Matchmaking activity is counted by the hour, which leaves out the shortest
+// window.
+var adminActivityWindows = adminWindows[1:]
+
+// activity gathers the matchmaking of a window into the periods that it shows.
+func (window adminWindow) activity(hours []activityBucket) (periods []adminActivity, total adminActivity) {
+	if window.Key == "24h" {
+		hours = hours[len(hours)-24:]
+	}
+	for group := range slices.Chunk(hours, window.group) {
+		period := adminActivity{activityBucket{Start: group[0].Start}}
+		for _, hour := range group {
+			period.add(hour)
+		}
+		total.add(period.activityBucket)
+		periods = append(periods, period)
+	}
+	return periods, total
+}
+
+func searchChart(title string, window adminWindow, periods []adminActivity) adminChart {
+	columns := make([]chartColumn, len(periods))
+	for i, period := range periods {
+		columns[i] = chartColumn{Label: window.PeriodStart(period.Start), Values: []int64{period.MatchedPlayers(), period.UnmatchedPlayers()}}
+	}
+	return newAdminChart(title, []chartSeries{{"matched", "Matched"}, {"unmatched", "Left without a match"}}, columns)
+}
+
+func (admin *adminServer) queueTimes(w http.ResponseWriter, _ *http.Request, page adminPageData) {
+	window, windows := chooseWindow(page.Query, adminActivityWindows)
+	view := chooseView(page.Query)
+	if page.Query.refused(w) {
 		return
 	}
-	lobby := admin.lobby
-	data := adminMatchmakingData{
-		adminPageData: page, Windows: windows, Window: window,
-		Queues: lobby.queueSummaries(page.Now), Events: lobby.recurringEvents(page.Now),
-	}
-	lobby.Mu.RLock()
-	data.MatchCount = len(lobby.Matches)
-	lobby.Mu.RUnlock()
-	for _, queue := range data.Queues {
+	periods, total := window.activity(admin.lobby.Metrics.recentActivity(page.Now))
+	chart := searchChart("Players by how their search ended", window, periods)
+	slices.Reverse(periods)
+	writeHTML(w, adminQueueTimesTemplate, struct {
+		adminPageData
+		Windows, View   adminChoice
+		Window          adminWindow
+		Total           adminActivity
+		Periods         []adminActivity
+		Searches        adminChart
+		MatchedMedian   string
+		MatchedP90      string
+		UnmatchedMedian string
+		Waits           []adminWait
+	}{
+		adminPageData: page, Windows: windows, View: view, Window: window, Total: total, Periods: periods, Searches: chart,
+		MatchedMedian:   formatQuantile(queueWaitBounds[:], total.Matched[:], 0.5),
+		MatchedP90:      formatQuantile(queueWaitBounds[:], total.Matched[:], 0.9),
+		UnmatchedMedian: formatQuantile(queueWaitBounds[:], total.Unmatched[:], 0.5),
+		Waits:           newAdminWaits(total.Matched, total.Unmatched),
+	})
+}
+
+func (admin *adminServer) queues(w http.ResponseWriter, r *http.Request, page adminPageData) {
+	data := struct {
+		adminPageData
+		Searching, MatchCount int
+		OldestWait            time.Duration
+		List                  adminRows[adminQueue]
+	}{adminPageData: page}
+	queues := admin.lobby.queueSummaries(page.Now)
+	for _, queue := range queues {
 		data.Searching += queue.Waiting
 		data.OldestWait = max(data.OldestWait, queue.OldestWait)
 	}
-	if len(data.Queues) > maxAdminQueues {
-		data.HiddenQueues = len(data.Queues) - maxAdminQueues
-		data.Queues = data.Queues[:maxAdminQueues]
+	admin.lobby.Mu.RLock()
+	data.MatchCount = len(admin.lobby.Matches)
+	admin.lobby.Mu.RUnlock()
+	var ok bool
+	data.List, ok = listPage(w, r, page.Query, queues, func(queue adminQueue) []string {
+		return []string{queue.Name, queue.ClientVersion, queue.PeerVersion}
+	})
+	if !ok {
+		return
 	}
+	writeHTML(w, adminQueuesTemplate, data)
+}
 
-	activity := lobby.Metrics.recentActivity(page.Now)
-	for hour, bucket := range activityByHour(activity) {
-		bucket.Start = time.Date(1970, 1, 1, hour, 0, 0, 0, time.UTC)
-		data.Hours = append(data.Hours, adminActivity{bucket})
+func (admin *adminServer) matchResults(w http.ResponseWriter, _ *http.Request, page adminPageData) {
+	window, windows := chooseWindow(page.Query, adminActivityWindows)
+	if page.Query.refused(w) {
+		return
 	}
-	if window.Key == "24h" {
-		activity = activity[len(activity)-24:]
-	}
-	var searches []chartColumn
-	for group := range slices.Chunk(activity, window.group) {
-		period := adminActivity{activityBucket{Start: group[0].Start}}
-		for _, bucket := range group {
-			period.add(bucket)
-		}
-		data.Total.add(period.activityBucket)
-		data.Periods = append(data.Periods, period)
-		searches = append(searches, chartColumn{
-			Label: window.PeriodStart(period.Start), Values: []int64{period.MatchedPlayers(), period.UnmatchedPlayers()},
-		})
-	}
-	slices.Reverse(data.Periods)
-	data.Searches = newAdminChart("Players by how their search ended", []chartSeries{
-		{"matched", "Matched"}, {"unmatched", "Left without a match"},
-	}, searches)
-	matched, unmatched := data.Total.Matched, data.Total.Unmatched
-	data.MatchedMedian = formatQuantile(queueWaitBounds[:], matched[:], 0.5)
-	data.MatchedP90 = formatQuantile(queueWaitBounds[:], matched[:], 0.9)
-	data.UnmatchedMedian = formatQuantile(queueWaitBounds[:], unmatched[:], 0.5)
-	data.Waits = newAdminWaits(matched, unmatched)
+	_, total := window.activity(admin.lobby.Metrics.recentActivity(page.Now))
+	data := struct {
+		adminPageData
+		Windows    adminChoice
+		Total      adminActivity
+		Reports    []adminReportCount
+		GameErrors []recentGameError
+	}{adminPageData: page, Windows: windows, Total: total}
+	highest := max(1, slices.Max(total.Reports[:]))
 	for i, event := range gameReportEvents {
-		data.Reports = append(data.Reports, adminReportCount{event, data.Total.Reports[i]})
+		data.Reports = append(data.Reports, adminReportCount{event, total.Reports[i], 100 * float64(total.Reports[i]) / float64(highest)})
 	}
-	_, data.GameErrors = lobby.Metrics.snapshotRecentErrors()
+	_, data.GameErrors = admin.lobby.Metrics.snapshotRecentErrors()
 	slices.Reverse(data.GameErrors)
-	writeHTML(w, adminMatchmakingTemplate, data)
+	writeHTML(w, adminMatchResultsTemplate, data)
+}
+
+func (admin *adminServer) hours(w http.ResponseWriter, _ *http.Request, page adminPageData) {
+	view := chooseView(page.Query)
+	if page.Query.refused(w) {
+		return
+	}
+	var hours []adminActivity
+	for hour, bucket := range activityByHour(admin.lobby.Metrics.recentActivity(page.Now)) {
+		bucket.Start = time.Date(1970, 1, 1, hour, 0, 0, 0, time.UTC)
+		hours = append(hours, adminActivity{bucket})
+	}
+	writeHTML(w, adminHoursTemplate, struct {
+		adminPageData
+		View     adminChoice
+		Hours    []adminActivity
+		Searches adminChart
+		Events   []recurringQueueEvent
+	}{page, view, hours, searchChart("Players by UTC hour", adminWindowNamed("24h"), hours), admin.lobby.recurringEvents(page.Now)})
 }

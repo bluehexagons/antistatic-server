@@ -8,11 +8,15 @@ import (
 )
 
 var (
-	adminOverviewTemplate = adminTemplate("admin/entries.gohtml", "admin/overview.gohtml")
-	adminLogTemplate      = adminTemplate("admin/entries.gohtml", "admin/log.gohtml")
+	adminOverviewTemplate = adminTemplate("admin/chart.gohtml", "admin/overview.gohtml")
+	adminHealthTemplate   = adminTemplate("admin/health.gohtml")
+	adminLogTemplate      = adminTemplate("admin/listing.gohtml", "admin/log.gohtml")
 )
 
-const adminRecentProblems = 5
+const (
+	adminRecentProblems = 5
+	adminCapacityNotice = 80 // Percent of a limit at which the overview mentions it.
+)
 
 // adminCapacity is how much of a fixed limit is in use. The server refuses new
 // lobbies and searches when one that they need runs out.
@@ -44,42 +48,72 @@ func (h *lobbyHandler) capacity() (limits []adminCapacity, lobbyPlayers int) {
 	}, lobbyPlayers
 }
 
+// adminNotice is something that the overview brings up before anything else.
+type adminNotice struct {
+	Text       string
+	Path, Link string
+}
+
 type adminOverviewData struct {
 	adminPageData
-	Health       healthResponse
-	Uptime       time.Duration
-	Searching    int
-	LobbyPlayers int
-	Hour         trafficBucket
-	Day          adminActivity
-	MatchedP90   string
-	Capacity     []adminCapacity
-	Problems     []logEntry
+	Version        string
+	Uptime         time.Duration
+	Notices        []adminNotice
+	CapacityNotice int
+	Searching      int
+	LobbyPlayers   int
+	Hour           trafficBucket
+	Day            adminActivity
+	MatchedP90     string
+	Traffic        adminChart
+	Searches       adminChart
+	Problems       []logEntry
 }
 
 func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, page adminPageData) {
 	lobby := admin.lobby
 	data := adminOverviewData{
-		adminPageData: page, Health: lobby.healthResponse(), Uptime: page.Now.Sub(page.StartTime),
-		Problems: admin.log.latest(true),
+		adminPageData: page, Version: serverVersion, Uptime: page.Now.Sub(page.StartTime),
+		CapacityNotice: adminCapacityNotice, Problems: admin.log.latest(true),
 	}
 	data.Problems = data.Problems[:min(adminRecentProblems, len(data.Problems))]
-	data.Capacity, data.LobbyPlayers = lobby.capacity()
 	for _, queue := range lobby.queueSummaries(page.Now) {
 		data.Searching += queue.Waiting
 	}
-	for _, minute := range lobby.Metrics.traffic.snapshot(page.Now).Minutes {
-		data.Hour.add(minute)
-	}
-	activity := lobby.Metrics.recentActivity(page.Now)
-	for _, hour := range activity[len(activity)-24:] {
-		data.Day.add(hour)
-	}
-	data.MatchedP90 = formatQuantile(queueWaitBounds[:], data.Day.Matched[:], 0.9)
 
+	day := adminWindowNamed("24h")
+	traffic := lobby.Metrics.traffic.snapshot(page.Now)
+	_, data.Hour = adminWindowNamed("1h").buckets(traffic)
+	buckets, _ := day.buckets(traffic)
+	data.Traffic = trafficChart("Requests, last 24 hours", []chartSeries{{"requests", "Successful"}, clientErrorSeries, serverErrorSeries}, day, buckets,
+		func(bucket trafficBucket) []int64 {
+			return []int64{bucket.Requests - bucket.Errors(), bucket.ClientErrors, bucket.ServerErrors}
+		})
+	data.Traffic.Link = "/admin/traffic"
+	periods, total := day.activity(lobby.Metrics.recentActivity(page.Now))
+	data.Day = total
+	data.Searches = searchChart("Players searching, last 24 hours", day, periods)
+	data.Searches.Link = "/admin/matchmaking"
+	data.MatchedP90 = formatQuantile(queueWaitBounds[:], total.Matched[:], 0.9)
+
+	if count := data.Hour.ServerErrors; count > 0 {
+		text := formatCount(count) + " server errors in the last hour."
+		if count == 1 {
+			text = "A server error in the last hour."
+		}
+		data.Notices = append(data.Notices, adminNotice{text, "/admin/errors?status=5xx", "See what failed"})
+	}
+	capacity, lobbyPlayers := lobby.capacity()
+	data.LobbyPlayers = lobbyPlayers
+	for _, limit := range capacity {
+		if limit.Share() >= adminCapacityNotice {
+			text := limit.Name + ": " + formatCount(limit.Used) + " of " + formatCount(limit.Limit) + " in use."
+			data.Notices = append(data.Notices, adminNotice{text, "/admin/health", "See all limits"})
+		}
+	}
 	if admin.store != nil {
 		// The state of the server matters most when something else is broken, so
-		// unreadable reports only affect their own cards.
+		// unreadable reports only affect their own rows.
 		data.Sections = slices.Clone(admin.sections)
 		for i := range data.Sections {
 			section := &data.Sections[i]
@@ -87,22 +121,39 @@ func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, page 
 			if section.Count, err = admin.store.count(section.collection); err != nil {
 				slog.Error("Stored reports could not be read", "error", err)
 				section.Unreadable = true
+				data.Notices = append(data.Notices, adminNotice{section.Name + " can't be read.", "/admin/log?level=problems", "See the log"})
 			}
 		}
 	}
 	writeHTML(w, adminOverviewTemplate, data)
 }
 
+func (admin *adminServer) health(w http.ResponseWriter, _ *http.Request, page adminPageData) {
+	capacity, _ := admin.lobby.capacity()
+	writeHTML(w, adminHealthTemplate, struct {
+		adminPageData
+		Health   healthResponse
+		Uptime   time.Duration
+		Capacity []adminCapacity
+	}{page, admin.lobby.healthResponse(), page.Now.Sub(page.StartTime), capacity})
+}
+
 func (admin *adminServer) serverLog(w http.ResponseWriter, r *http.Request, page adminPageData) {
-	level, ok := adminChoice(r, "level", "all", "all", "problems")
+	level := page.Query.choose("level", "Level", "all", adminOption{"all", "All"}, adminOption{"problems", "Warnings and errors"})
+	list, ok := listPage(w, r, page.Query, admin.log.latest(level.Value == "problems"), func(entry logEntry) []string {
+		text := []string{entry.Level.String(), entry.Message}
+		for _, detail := range entry.Details {
+			text = append(text, detail.Name+" "+detail.Value)
+		}
+		return text
+	})
 	if !ok {
-		http.Error(w, "Invalid log level", http.StatusBadRequest)
 		return
 	}
 	writeHTML(w, adminLogTemplate, struct {
 		adminPageData
-		Level   string
-		Entries []logEntry
-		Limit   int
-	}{page, level, admin.log.latest(level == "problems"), maxLogEntries})
+		Level adminChoice
+		List  adminRows[logEntry]
+		Limit int
+	}{page, level, list, maxLogEntries})
 }

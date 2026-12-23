@@ -1,13 +1,35 @@
-{{define "title"}}Server log{{end}}
+{{define "title"}}Log{{end}}
+{{define "about"}}<p>The latest {{count .Limit}} routine messages, and as many warnings and errors. Standard output has the complete log.</p>{{end}}
+{{define "controls"}}{{template "choice" .Level}}{{template "filter" .}}{{end}}
+{{define "nothing"}}Nothing logged.{{end}}
 {{define "content"}}
-  <p>The latest {{count .Limit}} routine messages, and as many warnings and errors, since {{template "exact-time" .StartTime}} UTC. The process writes the complete log to its standard output.</p>
-  <nav class="choices" aria-label="Level">
-    <a href="?level=all"{{if eq .Level "all"}} aria-current="true"{{end}}>All messages</a>
-    <a href="?level=problems"{{if eq .Level "problems"}} aria-current="true"{{end}}>Warnings and errors</a>
-  </nav>
-  {{if .Entries}}
-    {{template "entries" .Entries}}
+  {{if .List.Rows}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Log entries" tabindex="0">
+        <table class="stacked">
+          <thead><tr>
+            <th scope="col">Time (UTC)</th>
+            <th scope="col">Level</th>
+            <th scope="col">Message</th>
+          </tr></thead>
+          <tbody>
+            {{range .List.Rows}}
+              <tr>
+                <td>{{template "exact-time" .Time}}</td>
+                <td>{{template "level" .}}</td>
+                <td class="text">
+                  {{.Summary}}
+                  {{if .Details}}<ul class="fields">{{range .Details}}<li><span>{{.Name}}</span> {{.Value}}</li>{{end}}</ul>{{end}}
+                  {{with .Trace}}<details><summary>Stack trace</summary><pre>{{.}}</pre></details>{{end}}
+                </td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{template "pager" .}}
   {{else}}
-    <p class="status">Nothing logged.</p>
+    {{template "no-rows" .}}
   {{end}}
 {{end}}

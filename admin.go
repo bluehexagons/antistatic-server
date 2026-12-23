@@ -8,14 +8,11 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
-
-const maxAdminRows = 500
 
 //go:embed admin/*.gohtml
 var adminTemplates embed.FS
@@ -29,43 +26,54 @@ func adminTemplate(files ...string) *template.Template {
 }
 
 var (
-	adminCrashTemplate          = adminTemplate("admin/list.gohtml", "admin/crash.gohtml")
-	adminCrashDetailTemplate    = adminTemplate("admin/crash_detail.gohtml")
-	adminFeedbackTemplate       = adminTemplate("admin/list.gohtml", "admin/feedback.gohtml")
-	adminFeedbackDetailTemplate = adminTemplate("admin/feedback_detail.gohtml")
-	adminPerformanceTemplate    = adminTemplate("admin/list.gohtml", "admin/performance.gohtml")
-	adminNetplayTemplate        = adminTemplate("admin/list.gohtml", "admin/netplay.gohtml")
+	adminCrashTemplate          = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/crash.gohtml")
+	adminCrashDetailTemplate    = adminTemplate("admin/detail.gohtml", "admin/crash_detail.gohtml")
+	adminFeedbackTemplate       = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/feedback.gohtml")
+	adminFeedbackDetailTemplate = adminTemplate("admin/detail.gohtml", "admin/feedback_detail.gohtml")
+	adminPerformanceTemplate    = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/performance.gohtml")
+	adminNetplayTemplate        = adminTemplate("admin/listing.gohtml", "admin/list.gohtml", "admin/netplay.gohtml")
 )
 
 type adminPageData struct {
 	ServiceName string
-	Available   bool           // Report storage is configured.
-	Pages       []adminSection // Pages about the server itself.
+	Available   bool // Report storage is configured.
+	Groups      []adminGroup
 	Sections    []adminSection // Report collections.
 	Section     adminSection
-	DetailPage  int
+	Back        string // Leads from a report to its list.
+	Query       *adminQuery
 	Now         time.Time
 	StartTime   time.Time
+}
+
+// adminGroup is a part of the navigation.
+type adminGroup struct {
+	Name  string
+	Pages []adminSection
 }
 
 type adminSection struct {
 	collection storeCollection
 	Path       string
 	Name       string
-	ShortName  string
+	ShortName  string // For the navigation.
 	Count      int
 	Unreadable bool
 }
 
-// Related reports are client-supplied. Only link IDs with enabled detail views.
+// RelatedPath leads to a report, if the page that shows it is enabled. The IDs
+// can come from clients, so only valid ones become links.
 func (data adminPageData) RelatedPath(id string) string {
-	if !reportIDPattern.MatchString(id) {
+	if !data.Available || !reportIDPattern.MatchString(id) {
 		return ""
 	}
 	for _, section := range data.Sections {
-		if (section.collection == crashCollection && strings.HasPrefix(id, "cr-")) ||
-			(section.collection == feedbackCollection && strings.HasPrefix(id, "fb-")) {
+		switch {
+		case section.collection == crashCollection && strings.HasPrefix(id, "cr-"),
+			section.collection == feedbackCollection && strings.HasPrefix(id, "fb-"):
 			return section.Path + "/" + id
+		case section.collection == netplayCollection && strings.HasPrefix(id, "nr-"):
+			return section.Path + "?q=" + id // These have no page of their own.
 		}
 	}
 	return ""
@@ -76,7 +84,7 @@ type adminServer struct {
 	store        *reportStore
 	log          *logHistory
 	serviceName  string
-	pages        []adminSection
+	groups       []adminGroup
 	sections     []adminSection
 	usernameHash [32]byte
 	passwordHash [32]byte
@@ -88,27 +96,33 @@ func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler
 		lobby: lobby, store: config.Store, log: config.Log, serviceName: config.Game.Service.Name, mux: http.NewServeMux(),
 		usernameHash: sha256.Sum256([]byte(config.AdminUsername)), passwordHash: sha256.Sum256([]byte(config.AdminPassword)),
 	}
-	admin.registerPage("/admin/", "Overview", "Overview", admin.overview)
-	admin.registerPage("/admin/traffic", "Traffic", "Traffic", admin.traffic)
-	admin.registerPage("/admin/missing", "Missing URLs", "404s", admin.missing)
-	admin.registerPage("/admin/matchmaking", "Matchmaking", "Matchmaking", admin.matchmaking)
-	admin.registerPage("/admin/log", "Server log", "Log", admin.serverLog)
+	admin.registerPage("", "/admin/", "Overview", admin.overview)
+	admin.registerPage("", "/admin/health", "Health", admin.health)
+	admin.registerPage("", "/admin/log", "Log", admin.serverLog)
+	admin.registerPage("Traffic", "/admin/traffic", "Requests", admin.traffic)
+	admin.registerPage("Traffic", "/admin/errors", "Errors", admin.errors)
+	admin.registerPage("Traffic", "/admin/missing", "Missing URLs", admin.missing)
+	admin.registerPage("Traffic", "/admin/routes", "Routes", admin.routes)
+	admin.registerPage("Matchmaking", "/admin/matchmaking", "Queue times", admin.queueTimes)
+	admin.registerPage("Matchmaking", "/admin/queues", "Queues", admin.queues)
+	admin.registerPage("Matchmaking", "/admin/results", "Match results", admin.matchResults)
+	admin.registerPage("Matchmaking", "/admin/hours", "Time of day", admin.hours)
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	features := config.Game.Features
 	if features.CrashReports {
-		registerAdminSection[crashRecord](admin, crashCollection, "Crash reports", "Crashes", adminCrashTemplate, adminCrashDetailTemplate)
+		registerAdminSection[crashRecord](admin, crashCollection, "Crash reports", "Crashes", crashRecord.filterText, adminCrashTemplate, adminCrashDetailTemplate)
 	}
 	if features.FeedbackReports {
-		registerAdminSection[feedbackRecord](admin, feedbackCollection, "Feedback", "Feedback", adminFeedbackTemplate, adminFeedbackDetailTemplate)
+		registerAdminSection[feedbackRecord](admin, feedbackCollection, "Feedback", "Feedback", feedbackRecord.filterText, adminFeedbackTemplate, adminFeedbackDetailTemplate)
 	}
 	if features.GameplayMetrics {
-		registerAdminSection[gameplayRecord](admin, gameplayCollection, "Gameplay samples", "Gameplay", adminGameplayTemplate, nil)
+		registerAdminSection[gameplayRecord](admin, gameplayCollection, "Gameplay samples", "Gameplay", gameplayRecord.filterText, adminGameplayTemplate, nil)
 	}
 	if features.PerformanceMetrics {
-		registerAdminSection[performanceRecord](admin, performanceCollection, "Performance samples", "Performance", adminPerformanceTemplate, nil)
+		registerAdminSection[performanceRecord](admin, performanceCollection, "Performance samples", "Performance", performanceRecord.filterText, adminPerformanceTemplate, nil)
 	}
 	if features.MatchmakingReports {
-		registerAdminSection[netplayRecord](admin, netplayCollection, "Netplay reports", "Netplay", adminNetplayTemplate, nil)
+		registerAdminSection[netplayRecord](admin, netplayCollection, "Netplay reports", "Netplay", netplayRecord.filterText, adminNetplayTemplate, nil)
 	}
 	return admin
 }
@@ -118,7 +132,7 @@ func adminHeaders(h http.Header) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 }
 
 func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -147,24 +161,34 @@ func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	admin.mux.ServeHTTP(w, r)
 }
 
-func (admin *adminServer) pageData(section adminSection, page int) adminPageData {
+func (admin *adminServer) pageData(r *http.Request, section adminSection) adminPageData {
 	return adminPageData{
 		ServiceName: admin.serviceName, Available: admin.store != nil,
-		Pages: admin.pages, Sections: admin.sections, Section: section, DetailPage: page,
+		Groups: admin.groups, Sections: admin.sections, Section: section, Query: newAdminQuery(r),
 		Now: time.Now(), StartTime: serverStartTime,
 	}
 }
 
+// addToNavigation keeps the order of registration, within and between groups.
+func (admin *adminServer) addToNavigation(group string, section adminSection) {
+	index := slices.IndexFunc(admin.groups, func(known adminGroup) bool { return known.Name == group })
+	if index < 0 {
+		index = len(admin.groups)
+		admin.groups = append(admin.groups, adminGroup{Name: group})
+	}
+	admin.groups[index].Pages = append(admin.groups[index].Pages, section)
+}
+
 // registerPage adds a page about the server, rather than a report collection.
-func (admin *adminServer) registerPage(path, name, shortName string, serve func(http.ResponseWriter, *http.Request, adminPageData)) {
-	page := adminSection{Path: path, Name: name, ShortName: shortName}
-	admin.pages = append(admin.pages, page)
+func (admin *adminServer) registerPage(group, path, name string, serve func(http.ResponseWriter, *http.Request, adminPageData)) {
+	page := adminSection{Path: path, Name: name, ShortName: name}
+	admin.addToNavigation(group, page)
 	pattern := path
 	if strings.HasSuffix(path, "/") {
 		pattern += "{$}"
 	}
 	admin.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
-		serve(w, r, admin.pageData(page, 0))
+		serve(w, r, admin.pageData(r, page))
 	})
 }
 
@@ -173,65 +197,31 @@ func (admin *adminServer) style(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(adminStylesheet)
 }
 
-type adminListData[T any] struct {
-	adminPageData
-	Rows               []T
-	First, Last, Total int
-	Newer, Older       int
-}
-
-func adminPageNumber(r *http.Request) int {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return 0
-	}
-	values, ok := query["page"]
-	if !ok {
-		return 1
-	}
-	if len(values) != 1 {
-		return 0
-	}
-	page, err := strconv.Atoi(values[0])
-	if err != nil || page < 1 {
-		return 0
-	}
-	return page
-}
-
-func registerAdminSection[T any, P recordPointer[T]](admin *adminServer, collection storeCollection, name, shortName string, list, detail *template.Template) {
+func registerAdminSection[T any, P recordPointer[T]](
+	admin *adminServer, collection storeCollection, name, shortName string, text func(T) []string, list, detail *template.Template,
+) {
 	section := adminSection{collection: collection, Path: "/admin/" + string(collection), Name: name, ShortName: shortName}
 	admin.sections = append(admin.sections, section)
+	admin.addToNavigation("Reports", section)
 	admin.mux.HandleFunc("GET "+section.Path, func(w http.ResponseWriter, r *http.Request) {
-		page := adminPageNumber(r)
-		if page == 0 {
-			http.Error(w, "Invalid page number", http.StatusBadRequest)
-			return
-		}
-		data := adminListData[T]{adminPageData: admin.pageData(section, 0)}
+		page := admin.pageData(r, section)
+		var records []T
 		if admin.store != nil {
-			records, err := readRecords[T, P](admin.store, collection)
-			if err != nil {
+			var err error
+			if records, err = readRecords[T, P](admin.store, collection); err != nil {
 				adminReadError(w, err)
 				return
 			}
-			data.Total = len(records)
-			if page > max(1, (data.Total+maxAdminRows-1)/maxAdminRows) {
-				http.NotFound(w, r)
-				return
-			}
-			data.First = (page-1)*maxAdminRows + 1
-			data.Last = min(data.Total, page*maxAdminRows)
-			data.Rows = records[data.Total-data.Last : data.Total-data.First+1]
-			slices.Reverse(data.Rows)
-			if page > 1 {
-				data.Newer = page - 1
-			}
-			if data.Last < data.Total {
-				data.Older = page + 1
-			}
 		}
-		writeHTML(w, list, data)
+		slices.Reverse(records)
+		rows, ok := listPage(w, r, page.Query, records, text)
+		if !ok {
+			return
+		}
+		writeHTML(w, list, struct {
+			adminPageData
+			List adminRows[T]
+		}{page, rows})
 	})
 	if detail == nil {
 		return
@@ -246,18 +236,50 @@ func registerAdminSection[T any, P recordPointer[T]](admin *adminServer, collect
 			adminReadError(w, err)
 			return
 		}
-		for i := range records {
-			if P(&records[i]).header().ID == r.PathValue("id") {
-				page := (len(records)-1-i)/maxAdminRows + 1
-				writeHTML(w, detail, struct {
-					adminPageData
-					Record T
-				}{admin.pageData(section, page), records[i]})
-				return
+		slices.Reverse(records)
+		path := func(i int) string {
+			if i < 0 || i >= len(records) {
+				return ""
 			}
+			return section.Path + "/" + P(&records[i]).header().ID
+		}
+		for i := range records {
+			if P(&records[i]).header().ID != r.PathValue("id") {
+				continue
+			}
+			page := admin.pageData(r, section)
+			page.Back = section.Path
+			if number := i/maxAdminRows + 1; number > 1 {
+				page.Back += "?page=" + strconv.Itoa(number)
+			}
+			writeHTML(w, detail, struct {
+				adminPageData
+				Record       T
+				Newer, Older string
+			}{page, records[i], path(i - 1), path(i + 1)})
+			return
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// The filter of a list searches these texts, which include what is only shown
+// on the page of a single report.
+
+func (r crashRecord) filterText() []string {
+	return append([]string{r.ID, r.AppVersion, r.Platform, r.Arch, r.ReasonCode}, r.Symbols...)
+}
+
+func (r feedbackRecord) filterText() []string {
+	return []string{r.ID, r.AppVersion, r.Category, r.Subject, r.Body, r.RelatedReportID}
+}
+
+func (r performanceRecord) filterText() []string {
+	return []string{r.AppVersion, r.Platform, r.Arch, r.RendererFamily, r.GPUVendor, r.MemoryGiBBucket, r.CPUCoresBucket, r.ResolutionBucket}
+}
+
+func (r netplayRecord) filterText() []string {
+	return []string{r.ID, r.AppVersion, r.Event}
 }
 
 func adminReadError(w http.ResponseWriter, err error) {

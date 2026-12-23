@@ -1,18 +1,22 @@
 {{define "title"}}Feedback {{.Record.ID}}{{end}}
 {{define "content"}}
   {{with .Record}}
-    <dl>
-      <dt>Time bucket (UTC)</dt><dd>{{template "time" .ServerTime}}</dd>
-      <dt>Version</dt><dd>{{.AppVersion}}</dd>
-      <dt>Category</dt><dd>{{.Category}}</dd>
-      {{if .RelatedReportID}}
-        <dt>Related report</dt>
-        <dd>{{with $.RelatedPath .RelatedReportID}}<a href="{{.}}"><code>{{$.Record.RelatedReportID}}</code></a>{{else}}<code>{{.RelatedReportID}}</code>{{end}}</dd>
-      {{end}}
-    </dl>
-    <article>
-      <h2 dir="auto">{{.Subject}}</h2>
-      <pre dir="auto">{{.Body}}</pre>
-    </article>
+    <div class="columns wide-first">
+      <article class="panel">
+        <h2 dir="auto">{{.Subject}}</h2>
+        <pre dir="auto">{{.Body}}</pre>
+      </article>
+      <section class="panel">
+        <h2>Details</h2>
+        <dl class="facts">
+          <div><dt>Category</dt><dd>{{.Category}}</dd></div>
+          <div><dt>Version</dt><dd>{{.AppVersion}}</dd></div>
+          <div><dt>Time bucket (UTC)</dt><dd>{{template "time" .ServerTime}}</dd></div>
+          {{if .RelatedReportID}}
+            <div><dt>Related report</dt><dd>{{with $.RelatedPath .RelatedReportID}}<a href="{{.}}"><code>{{$.Record.RelatedReportID}}</code></a>{{else}}<code>{{.RelatedReportID}}</code>{{end}}</dd></div>
+          {{end}}
+        </dl>
+      </section>
+    </div>
   {{end}}
 {{end}}

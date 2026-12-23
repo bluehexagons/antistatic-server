@@ -88,7 +88,8 @@ func formatQuantile(bounds []time.Duration, counts []int64, share float64) strin
 // width without stretching its text.
 type adminChart struct {
 	Title             string
-	Series            []chartSeries // One or two, stacked from the bottom.
+	Link              string        // Leads to more about the same numbers, if set.
+	Series            []chartSeries // Stacked from the bottom.
 	Top, Half         string        // Scale labels.
 	From, Middle, To  string
 	Columns           []chartColumn
@@ -115,7 +116,7 @@ type chartBar struct {
 
 const (
 	chartHeadroom = 4.0  // Above the highest scale label.
-	chartGap      = 1.25 // Between the stacked parts of a column.
+	chartGap      = 0.75 // Between the stacked parts of a column.
 	chartSliver   = 1.0  // The least height of a count above zero.
 )
 

@@ -3,31 +3,39 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>{{template "title" .}} · {{.ServiceName}} admin</title>
+  <link rel="icon" href="/favicon.ico">
   <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
-  <header>
-    <span class="brand">{{.ServiceName}} <span>Admin</span></span>
-    <nav aria-label="Server">
-      {{range .Pages}}
-        <a href="{{.Path}}"{{if eq $.Section.Path .Path}} aria-current="page"{{end}}>{{.ShortName}}</a>
+  <a class="skip" href="#content">Skip to content</a>
+  <div class="side">
+    <a class="brand" href="/admin/"><span>{{.ServiceName}} <small>Admin</small></span></a>
+    <nav id="menu" aria-label="Admin" popover>
+      {{range .Groups}}
+        <div>
+          {{with .Name}}<h2>{{.}}</h2>{{end}}
+          <ul>
+            {{range .Pages}}
+              <li><a href="{{.Path}}"{{if eq $.Section.Path .Path}} aria-current="{{if $.Back}}true{{else}}page{{end}}"{{end}}>{{.ShortName}}</a></li>
+            {{end}}
+          </ul>
+        </div>
       {{end}}
     </nav>
-    {{if .Sections}}
-      <nav aria-label="Reports">
-        <span class="group">Reports</span>
-        {{range .Sections}}
-          <a href="{{.Path}}"{{if eq $.Section.Path .Path}} aria-current="location"{{end}}>{{.ShortName}}</a>
-        {{end}}
-      </nav>
-    {{end}}
-  </header>
-  <main>
-    {{if .DetailPage}}
-      <a class="back" href="{{.Section.Path}}{{if gt .DetailPage 1}}?page={{.DetailPage}}{{end}}">← Back to {{.Section.ShortName}}</a>
-    {{end}}
-    <h1>{{template "title" .}}</h1>
+    <p class="updated"><span>Updated {{.Now.UTC.Format "15:04:05"}} UTC</span> <a href="{{.Query.Here}}">Refresh</a></p>
+    <button class="menu" type="button" popovertarget="menu">Menu</button>
+  </div>
+  <main id="content" tabindex="-1">
+    <header class="top">
+      <div>
+        {{with .Back}}<a class="back" href="{{.}}">← {{$.Section.Name}}</a>{{end}}
+        <h1>{{template "title" .}}</h1>
+        {{block "about" .}}{{end}}
+      </div>
+      <div class="controls">{{block "controls" .}}{{end}}</div>
+    </header>
     {{template "content" .}}
   </main>
 </body>
@@ -37,12 +45,12 @@
 
 {{define "exact-time"}}<time datetime="{{.UTC.Format "2006-01-02T15:04:05Z"}}">{{.UTC.Format "2006-01-02 15:04:05"}}</time>{{end}}
 
-{{define "no-storage"}}<p class="status">Report storage is unavailable. Configure <code>ANTISTATIC_DATA_DIR</code> to enable collection.</p>{{end}}
+{{define "no-storage"}}<p class="empty">Report storage is unavailable. Configure <code>ANTISTATIC_DATA_DIR</code> to enable collection.</p>{{end}}
 
-{{define "windows"}}
-  <nav class="choices" aria-label="Time window">
-    {{range .Windows}}
-      <a href="?window={{.Key}}"{{if eq $.Window.Key .Key}} aria-current="true"{{end}}>{{.Name}}</a>
-    {{end}}
+{{define "choice"}}
+  <nav class="choice" aria-label="{{.Label}}">
+    {{range .Options}}<a href="{{$.Link .Value}}"{{if eq $.Value .Value}} aria-current="true"{{end}}>{{.Name}}</a>{{end}}
   </nav>
 {{end}}
+
+{{define "level"}}<span class="tag{{if ge .Level 8}} bad{{else if .Problem}} warn{{end}}">{{.Level}}</span>{{end}}

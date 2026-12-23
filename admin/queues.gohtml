@@ -1,0 +1,56 @@
+{{define "title"}}Queues{{end}}
+{{define "about"}}<p>Only players in the same queue with the same versions can meet. Counts start at {{template "exact-time" .StartTime}} UTC, and canceled includes players who had been matched.</p>{{end}}
+{{define "controls"}}{{template "filter" .}}{{end}}
+{{define "nothing"}}Nobody has searched for a match yet.{{end}}
+{{define "content"}}
+  <dl class="figures">
+    <div><dt>Searching now</dt><dd>{{count .Searching}}</dd></div>
+    <div><dt>Longest search now</dt><dd>{{if .Searching}}{{duration .OldestWait}}{{else}}–{{end}}</dd></div>
+    <div><dt>Matches being introduced</dt><dd>{{count .MatchCount}}</dd></div>
+  </dl>
+  {{if .List.Rows}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Queues" tabindex="0">
+        <table class="dense">
+          <thead><tr>
+            <th scope="col">Queue</th>
+            <th scope="col">Client</th>
+            <th scope="col">Peer</th>
+            <th scope="col" class="number">Now</th>
+            <th scope="col" class="number">Longest</th>
+            <th scope="col" class="number">Searches</th>
+            <th scope="col" class="number">Matches</th>
+            <th scope="col" class="number">Average wait</th>
+            <th scope="col" class="number">Connected</th>
+            <th scope="col" class="number">Failed</th>
+            <th scope="col" class="number">Canceled</th>
+            <th scope="col" class="number">Expired</th>
+            <th scope="col">Last used (UTC)</th>
+          </tr></thead>
+          <tbody>
+            {{range .List.Rows}}
+              <tr>
+                <td>{{.Name}}</td>
+                <td>{{.ClientVersion}}</td>
+                <td class="version">{{or .PeerVersion "–"}}</td>
+                <td class="number">{{count .Waiting}}</td>
+                <td class="number">{{if .Waiting}}{{duration .OldestWait}}{{else}}–{{end}}</td>
+                <td class="number">{{count .Attempts}}</td>
+                <td class="number">{{count .Matches}}</td>
+                <td class="number">{{.AverageWait}}</td>
+                <td class="number">{{count .SuccessfulConnections}}</td>
+                <td class="number">{{count .FailedConnections}}</td>
+                <td class="number">{{count .Cancellations}}</td>
+                <td class="number">{{count .Expirations}}</td>
+                <td>{{template "time" .LastActive}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{template "pager" .}}
+  {{else}}
+    {{template "no-rows" .}}
+  {{end}}
+{{end}}

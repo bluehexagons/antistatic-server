@@ -53,10 +53,12 @@ func TestAdminShowsLogAndOverview(t *testing.T) {
 
 	for target, texts := range map[string]struct{ want, hidden []string }{
 		"/admin/": {
-			[]string{"Version " + serverVersion, "<strong>Players in lobbies</strong><span>1<", "Reports &lt;dropped&gt;", "storage is unavailable", "10,000"},
+			[]string{"Version " + serverVersion, "Players in lobbies</a></dt><dd>1<", "Reports &lt;dropped&gt;", "storage is unavailable"},
 			[]string{"HTTP listening", "SECRETKEY", "198.51.100.10", "<dropped>"},
 		},
-		"/admin/log":                {[]string{"HTTP listening", "<code>addr</code> [::]:80", "<strong>WARN</strong>", "<code>count</code> 3"}, []string{"<dropped>"}},
+		"/admin/health":             {[]string{"Version " + serverVersion, "<td>Lobbies</td>", "10,000"}, []string{"SECRETKEY"}},
+		"/admin/log":                {[]string{"HTTP listening", "<span>addr</span> [::]:80", `<span class="tag warn">WARN</span>`, "<span>count</span> 3"}, []string{"<dropped>"}},
+		"/admin/log?q=warn+count+3": {[]string{"Reports &lt;dropped&gt;", "1 entry matching"}, []string{"HTTP listening"}},
 		"/admin/log?level=problems": {[]string{"Reports &lt;dropped&gt;"}, []string{"HTTP listening"}},
 	} {
 		page := adminPage(admin, target)

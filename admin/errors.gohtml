@@ -1,0 +1,37 @@
+{{define "title"}}Errors{{end}}
+{{define "about"}}<p>By cause since {{template "exact-time" .StartTime}} UTC, latest first.{{if .Forgotten}} {{count .Forgotten}} older causes were dropped.{{end}}</p>{{end}}
+{{define "controls"}}{{template "choice" .Status}}{{template "filter" .}}{{end}}
+{{define "nothing"}}No error responses.{{end}}
+{{define "content"}}
+  {{if .List.Rows}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Errors by cause" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col">Status</th>
+            <th scope="col">Message</th>
+            <th scope="col">Route</th>
+            <th scope="col" class="number">Count</th>
+            <th scope="col">Last (UTC)</th>
+            <th scope="col">First (UTC)</th>
+          </tr></thead>
+          <tbody>
+            {{range .List.Rows}}
+              <tr>
+                <td><span class="tag{{if ge .Key.Status 500}} bad{{else}} warn{{end}}">{{.Key.Status}}</span></td>
+                <td class="text">{{.Key.Message}}</td>
+                <td class="text"><code>{{.Key.Method}} {{.Key.Route}}</code></td>
+                <td class="number">{{count .Count}}</td>
+                <td>{{template "exact-time" .Last}}</td>
+                <td>{{template "exact-time" .First}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{template "pager" .}}
+  {{else}}
+    {{template "no-rows" .}}
+  {{end}}
+{{end}}

@@ -1,0 +1,41 @@
+{{define "filter"}}
+  <form class="filter" role="search" action="{{.Query.Path}}">
+    {{range $name, $value := .Query.Kept}}<input type="hidden" name="{{$name}}" value="{{$value}}">{{end}}
+    <input type="search" name="q" value="{{.Query.Filter}}" maxlength="100" placeholder="Filter" aria-label="Filter {{.Section.Name}}">
+    <button type="submit">Filter</button>
+  </form>
+{{end}}
+
+{{define "no-rows"}}
+  {{if .Query.Filter}}
+    <p class="empty">Nothing here matches “{{.Query.Filter}}”. <a href="{{.Query.With "q" ""}}">Clear the filter</a></p>
+  {{else}}
+    <p class="empty">{{template "nothing" .}}</p>
+  {{end}}
+{{end}}
+
+{{define "pager"}}
+  <footer class="pager">
+    <p>{{.List.PageStatus}}{{if .Query.Filter}} · <a href="{{.Query.With "q" ""}}">Clear the filter</a>{{end}}</p>
+    {{with .List}}
+      {{if gt .Pages 1}}
+        <nav aria-label="Pages">
+          {{if gt .Page 1}}
+            <a href="{{.PageLink 1}}">First</a>
+            <a rel="prev" href="{{.PageLink .Previous}}">Previous</a>
+          {{else}}
+            <span>First</span>
+            <span>Previous</span>
+          {{end}}
+          {{if lt .Page .Pages}}
+            <a rel="next" href="{{.PageLink .Next}}">Next</a>
+            <a href="{{.PageLink .Pages}}">Last</a>
+          {{else}}
+            <span>Next</span>
+            <span>Last</span>
+          {{end}}
+        </nav>
+      {{end}}
+    {{end}}
+  </footer>
+{{end}}

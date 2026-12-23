@@ -1,0 +1,72 @@
+{{define "title"}}Queue times{{end}}
+{{define "about"}}<p>The player who completes a match has hardly waited, so the 90% figure says more about how long the other one waits.</p>{{end}}
+{{define "controls"}}{{template "choice" .Windows}}{{template "choice" .View}}{{end}}
+{{define "content"}}
+  <dl class="figures">
+    <div><dt>Searches started</dt><dd>{{count .Total.Attempts}}</dd></div>
+    <div><dt>Matches</dt><dd>{{count .Total.Matches}}</dd></div>
+    <div><dt>Players matched</dt><dd>{{percent .Total.MatchedPlayers .Total.SearchesEnded}}</dd></div>
+    <div><dt>Half matched within</dt><dd>{{.MatchedMedian}}</dd></div>
+    <div><dt>90% matched within</dt><dd>{{.MatchedP90}}</dd></div>
+    <div><dt>Half gave up within</dt><dd>{{.UnmatchedMedian}}</dd></div>
+  </dl>
+  {{if eq .View.Value "chart"}}
+    <div class="columns tall">
+      {{template "chart" .Searches}}
+      <section class="panel">
+        <h2>How long players waited</h2>
+        {{if .Waits}}
+          <table class="bars">
+            <thead><tr>
+              <th scope="col">Wait</th>
+              <th scope="col" class="wide"><span class="hidden">Share</span></th>
+              <th scope="col" class="number">{{template "swatch" "matched"}}Matched</th>
+              <th scope="col" class="number">{{template "swatch" "unmatched"}}Left</th>
+            </tr></thead>
+            <tbody>
+              {{range .Waits}}
+                <tr>
+                  <td>{{.Range}}</td>
+                  <td><svg class="bar" aria-hidden="true"><rect class="matched" width="{{.MatchedWidth}}%" height="100%"/><rect class="unmatched" x="{{.MatchedWidth}}%" width="{{.UnmatchedWidth}}%" height="100%"/></svg></td>
+                  <td class="number">{{count .Matched}}</td>
+                  <td class="number">{{count .Unmatched}}</td>
+                </tr>
+              {{end}}
+            </tbody>
+          </table>
+        {{else}}
+          <p class="empty">No search has ended in this time.</p>
+        {{end}}
+      </section>
+    </div>
+  {{else}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Queue times over time" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col">{{.Window.Period}} (UTC)</th>
+            <th scope="col" class="number">Started</th>
+            <th scope="col" class="number">Players matched</th>
+            <th scope="col" class="number">Left without a match</th>
+            <th scope="col" class="number">Average wait</th>
+            <th scope="col" class="number">Connected</th>
+            <th scope="col" class="number">Failed</th>
+          </tr></thead>
+          <tbody>
+            {{range .Periods}}
+              <tr>
+                <td>{{$.Window.PeriodStart .Start}}</td>
+                <td class="number">{{count .Attempts}}</td>
+                <td class="number">{{count .MatchedPlayers}}</td>
+                <td class="number">{{count .UnmatchedPlayers}}</td>
+                <td class="number">{{.AverageWait}}</td>
+                <td class="number">{{count .MatchSuccesses}}</td>
+                <td class="number">{{count .MatchFailures}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {{end}}
+{{end}}

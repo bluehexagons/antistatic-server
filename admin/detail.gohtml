@@ -1,0 +1,6 @@
+{{define "controls"}}
+  <nav class="steps" aria-label="{{.Section.Name}}">
+    {{if .Newer}}<a rel="prev" href="{{.Newer}}">← Newer</a>{{else}}<span>← Newer</span>{{end}}
+    {{if .Older}}<a rel="next" href="{{.Older}}">Older →</a>{{else}}<span>Older →</span>{{end}}
+  </nav>
+{{end}}

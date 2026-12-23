@@ -1,16 +1,35 @@
 {{define "title"}}Missing URLs{{end}}
+{{define "about"}}<p>Answered with 404 since {{template "exact-time" .StartTime}} UTC, without query strings, lobby keys or ticket IDs.{{if .Forgotten}} {{count .Forgotten}} older ones were dropped.{{end}}</p>{{end}}
+{{define "controls"}}{{template "choice" .Order}}{{template "filter" .}}{{end}}
+{{define "nothing"}}Nothing missing has been requested.{{end}}
 {{define "content"}}
-  <p>Requests answered with 404 since {{template "exact-time" .StartTime}} UTC. Query strings are not recorded, and lobby keys and ticket IDs are replaced with <code>{key}</code> and <code>{ticket}</code>.</p>
-  {{if .Missing}}
-    <div class="summary">
-      <p>{{count (len .Missing)}} URLs{{if .Forgotten}} · {{count .Forgotten}} older ones dropped to stay within {{count .Limit}}{{end}}</p>
-      <nav class="choices" aria-label="Order">
-        <a href="?sort=count"{{if eq .Sort "count"}} aria-current="true"{{end}}>Most requested</a>
-        <a href="?sort=recent"{{if eq .Sort "recent"}} aria-current="true"{{end}}>Most recent</a>
-      </nav>
+  {{if .List.Rows}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Missing URLs" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col">URL</th>
+            <th scope="col">Method</th>
+            <th scope="col" class="number">Requests</th>
+            <th scope="col">Last (UTC)</th>
+            <th scope="col">First (UTC)</th>
+          </tr></thead>
+          <tbody>
+            {{range .List.Rows}}
+              <tr>
+                <td class="text"><code>{{.Key.URL}}</code></td>
+                <td>{{.Key.Method}}</td>
+                <td class="number">{{count .Count}}</td>
+                <td>{{template "exact-time" .Last}}</td>
+                <td>{{template "exact-time" .First}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
     </div>
-    {{template "urls" .Missing}}
+    {{template "pager" .}}
   {{else}}
-    <p class="status">Nothing missing has been requested.</p>
+    {{template "no-rows" .}}
   {{end}}
 {{end}}

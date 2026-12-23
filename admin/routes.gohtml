@@ -1,0 +1,41 @@
+{{define "title"}}Routes{{end}}
+{{define "about"}}<p>Since {{template "exact-time" .StartTime}} UTC. Requests with <code>?wait</code> are long polls, which stay open for up to 10 seconds on purpose.</p>{{end}}
+{{define "controls"}}{{template "choice" .Order}}{{template "filter" .}}{{end}}
+{{define "nothing"}}No requests yet.{{end}}
+{{define "content"}}
+  {{if .List.Rows}}
+    <div class="fill">
+      <div class="table" role="region" aria-label="Routes" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col">Route</th>
+            <th scope="col" class="number">Requests</th>
+            <th scope="col" class="number">Error rate</th>
+            <th scope="col" class="number">4xx</th>
+            <th scope="col" class="number">5xx</th>
+            <th scope="col" class="number">Half within</th>
+            <th scope="col" class="number">95% within</th>
+            <th scope="col" class="number">Slowest</th>
+          </tr></thead>
+          <tbody>
+            {{range .List.Rows}}
+              <tr>
+                <td class="text"><code>{{.Method}} {{.Route}}</code></td>
+                <td class="number">{{count .Requests}}</td>
+                <td class="number">{{percent .Errors .Requests}}</td>
+                <td class="number">{{count .ClientErrors}}</td>
+                <td class="number">{{count .ServerErrors}}</td>
+                <td class="number">{{.Median}}</td>
+                <td class="number">{{.P95}}</td>
+                <td class="number">{{duration .Slowest}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{template "pager" .}}
+  {{else}}
+    {{template "no-rows" .}}
+  {{end}}
+{{end}}

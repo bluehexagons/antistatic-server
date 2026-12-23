@@ -1,17 +1,24 @@
 {{define "title"}}Crash {{.Record.ID}}{{end}}
 {{define "content"}}
   {{with .Record}}
-    <dl>
-      <dt>Time bucket (UTC)</dt><dd>{{template "time" .ServerTime}}</dd>
-      <dt>Version</dt><dd>{{.AppVersion}}</dd>
-      <dt>Platform</dt><dd>{{.Platform}} / {{.Arch}}</dd>
-      <dt>Reason</dt><dd>{{.ReasonCode}}</dd>
-    </dl>
-    <h2>Symbols</h2>
-    {{if .Symbols}}
-      <ol>{{range .Symbols}}<li><code>{{.}}</code></li>{{end}}</ol>
-    {{else}}
-      <p>No symbols provided.</p>
-    {{end}}
+    <div class="columns wide-first">
+      <section class="panel">
+        <h2>Symbols</h2>
+        {{if .Symbols}}
+          <ol class="symbols">{{range .Symbols}}<li><code>{{.}}</code></li>{{end}}</ol>
+        {{else}}
+          <p class="empty">No symbols provided.</p>
+        {{end}}
+      </section>
+      <section class="panel">
+        <h2>Details</h2>
+        <dl class="facts">
+          <div><dt>Reason</dt><dd>{{.ReasonCode}}</dd></div>
+          <div><dt>Version</dt><dd>{{.AppVersion}}</dd></div>
+          <div><dt>Platform</dt><dd>{{.Platform}} / {{.Arch}}</dd></div>
+          <div><dt>Time bucket (UTC)</dt><dd>{{template "time" .ServerTime}}</dd></div>
+        </dl>
+      </section>
+    </div>
   {{end}}
 {{end}}

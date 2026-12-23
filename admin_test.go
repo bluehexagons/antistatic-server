@@ -214,7 +214,7 @@ func TestAdminCategoryReadsAndStorageErrors(t *testing.T) {
 		status int
 		text   string
 	}{
-		"/admin/":         {http.StatusOK, "Feedback</strong><span>Unreadable<"},
+		"/admin/":         {http.StatusOK, "Feedback can&#39;t be read."},
 		"/admin/feedback": {http.StatusServiceUnavailable, "storage unavailable"},
 	} {
 		logs := captureLog(t)
@@ -258,8 +258,8 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 	if rows := strings.Count(body, "<tr>") - 1; rows != maxAdminRows {
 		t.Fatalf("rendered crash rows = %d, want %d", rows, maxAdminRows)
 	}
-	if !strings.Contains(body, `href="/admin/crash?page=2"`) {
-		t.Error("first page is missing the link to older records")
+	if !strings.Contains(body, `rel="next" href="/admin/crash?page=2"`) || !strings.Contains(body, fmt.Sprintf("1–%d of %d<", maxAdminRows, maxAdminRows+1)) {
+		t.Error("first page does not lead to older records")
 	}
 	older := httptest.NewRecorder()
 	admin.ServeHTTP(older, adminRequest(http.MethodGet, "/admin/crash?page=2", "operator", "password", true))
@@ -275,7 +275,7 @@ func TestAdminBoundsRenderedRows(t *testing.T) {
 	}
 	overview := httptest.NewRecorder()
 	admin.ServeHTTP(overview, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
-	if overview.Code != http.StatusOK || !strings.Contains(overview.Body.String(), "Crash reports</strong><span>501") {
+	if overview.Code != http.StatusOK || !strings.Contains(overview.Body.String(), fmt.Sprintf("Crash reports</a></dt><dd>%d<", maxAdminRows+1)) {
 		t.Fatalf("overview did not report full streaming count: %d %s", overview.Code, overview.Body.String())
 	}
 }
@@ -295,7 +295,7 @@ func TestAdminOverviewCountsEachCollection(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	admin.ServeHTTP(recorder, adminRequest(http.MethodGet, "/admin/", "operator", "password", true))
 	for i, name := range []string{"Crash reports", "Feedback", "Gameplay samples", "Performance samples", "Netplay reports"} {
-		if want := fmt.Sprintf("<strong>%s</strong><span>%d<", name, i+1); !strings.Contains(recorder.Body.String(), want) {
+		if want := fmt.Sprintf("%s</a></dt><dd>%d<", name, i+1); !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("overview is missing %q: %d %s", want, recorder.Code, recorder.Body.String())
 		}
 	}
@@ -386,7 +386,7 @@ func TestAdminChallengeScopeAndResponsePolicy(t *testing.T) {
 		}
 		if h.Get("Access-Control-Allow-Origin") != "" || h.Get("Cache-Control") != "no-store" ||
 			h.Get("Cross-Origin-Resource-Policy") != "same-origin" || h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||
-			!strings.Contains(h.Get("Content-Security-Policy"), "form-action 'none'") {
+			!strings.Contains(h.Get("Content-Security-Policy"), "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'") {
 			t.Errorf("%+v unexpected headers %v", test, h)
 		}
 	}
@@ -423,12 +423,96 @@ func TestAdminEmptyAndInvalidPages(t *testing.T) {
 	for query, want := range map[string]int{
 		"page=": 400, "page=0": 400, "page=-1": 400, "page=1&page=2": 400,
 		"page=%zz": 400, "page=invalid": 400, "page=999999999999999999999": 400,
-		"page=2": 404, "page=2147483647": 404,
+		"page=2": 303, "page=2147483647": 303, "q=1&q=2": 400, "q=" + strings.Repeat("x", maxAdminFilterLength+1): 400,
 	} {
 		rec := httptest.NewRecorder()
 		admin.ServeHTTP(rec, adminRequest(http.MethodGet, "/admin/crash?"+query, "operator", "password", true))
 		if rec.Code != want {
 			t.Errorf("%s status = %d, want %d", query, rec.Code, want)
 		}
+		if location := rec.Header().Get("Location"); want == http.StatusSeeOther && location != "/admin/crash?page=1" {
+			t.Errorf("%s leads to %q, want the last page", query, location)
+		}
+	}
+}
+
+func TestAdminFiltersReports(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	ids := map[string]string{}
+	for i, subject := range []string{"Audio crackles", "Controller <b>stuck</b>", "Audio & controller"} {
+		id, _, err := store.appendFeedback(feedbackRequest{
+			EventID: fmt.Sprintf("random-filter-event-%04d", i), Category: "bug", Subject: subject, Body: "Since the update",
+		}, "1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[subject] = id
+	}
+	admin := newTestAdmin(store, DefaultConfig().Features)
+	for query, want := range map[string][]string{
+		"":                       {"Audio crackles", "Controller <b>stuck</b>", "Audio & controller"},
+		"q=+":                    {"Audio crackles", "Controller <b>stuck</b>", "Audio & controller"},
+		"q=AUDIO":                {"Audio crackles", "Audio & controller"},
+		"q=controller+update":    {"Controller <b>stuck</b>", "Audio & controller"},
+		"q=audio+controller+bug": {"Audio & controller"},
+		"q=random-filter-event":  {},
+		"q=<script>":             {},
+	} {
+		recorder := adminPage(admin, "/admin/feedback?"+strings.NewReplacer("<", "%3C", ">", "%3E").Replace(query))
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusOK || strings.Contains(body, "<script>") {
+			t.Fatalf("%q = %d: %s", query, recorder.Code, body)
+		}
+		if shown := strings.Count(body, "<tr>") - 1; max(0, shown) != len(want) {
+			t.Errorf("%q shows %d reports, want %d", query, shown, len(want))
+		}
+		for _, subject := range want {
+			if !strings.Contains(body, ids[subject]) {
+				t.Errorf("%q does not show %q", query, subject)
+			}
+		}
+		if len(want) == 0 && !strings.Contains(body, "Nothing here matches") {
+			t.Errorf("%q does not say that nothing matches", query)
+		}
+	}
+
+	oldest, middle, newest := ids["Audio crackles"], ids["Controller <b>stuck</b>"], ids["Audio & controller"]
+	for id, want := range map[string][2]string{
+		oldest: {"<span>Older →</span>", `rel="prev" href="/admin/feedback/` + middle},
+		middle: {`rel="next" href="/admin/feedback/` + oldest, `rel="prev" href="/admin/feedback/` + newest},
+		newest: {"<span>← Newer</span>", `rel="next" href="/admin/feedback/` + middle},
+	} {
+		body := adminPage(admin, "/admin/feedback/"+id).Body.String()
+		if !strings.Contains(body, want[0]) || !strings.Contains(body, want[1]) {
+			t.Errorf("report does not lead to its neighbors %q: %s", want, body)
+		}
+	}
+}
+
+func TestAdminLinksKeepOtherChoices(t *testing.T) {
+	handler, _ := newTestService(t)
+	for i := range maxAdminRows + 1 {
+		request(handler, http.MethodGet, fmt.Sprintf("/missing/%d", i))
+	}
+	body := adminPage(handler, "/admin/missing?q=missing&sort=recent&page=2").Body.String()
+	for _, want := range []string{
+		`href="/admin/missing?page=2&amp;q=missing&amp;sort=recent">Refresh`,
+		`href="/admin/missing?page=1&amp;q=missing&amp;sort=recent"`,
+		`href="/admin/missing?q=missing&amp;sort=count"`,
+		`href="/admin/missing?sort=recent">Clear the filter`,
+		`<input type="hidden" name="sort" value="recent">`,
+		`value="missing"`,
+		fmt.Sprintf("%d–%d of %d matching", maxAdminRows+1, maxAdminRows+1, maxAdminRows+1),
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page is missing %q", want)
+		}
+	}
+	if strings.Contains(body, `rel="next"`) || strings.Contains(body, `name="page"`) {
+		t.Error("the last page leads further, or a new filter keeps the page number")
 	}
 }
