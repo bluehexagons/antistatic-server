@@ -731,4 +731,51 @@ func TestReportStoreCloseDrainsNetplayQueue(t *testing.T) {
 	}
 }
 
+func TestReportReaderLineBoundaries(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	line := func(id string, size int) string {
+		record := fmt.Sprintf(`{"id":%q,"server_time":%q}`, id, roundedStoreTime(time.Now()).Format(time.RFC3339))
+		return record + strings.Repeat(" ", size-len(record))
+	}
+	data := line("full", maxStoreLineBytes-1) + "\n" +
+		line("over", maxStoreLineBytes) + "\n" +
+		strings.Repeat("x", 2*(maxStoreLineBytes+1)) + line("suffix", 100) + "\n" +
+		line("next", 100) + "\n" +
+		line("last", maxStoreLineBytes)
+	if err := os.WriteFile(store.collectionPath(crashCollection), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	records, err := store.crashes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, record := range records {
+		ids = append(ids, record.ID)
+	}
+	if !slices.Equal(ids, []string{"full", "next", "last"}) {
+		t.Errorf("retained records = %v", ids)
+	}
+}
+
+func TestReportCountBeforeCompactionAppliesRecordLimit(t *testing.T) {
+	store, err := newReportStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	store.limits.records = 2
+	line := fmt.Sprintf(`{"id":"record","server_time":%q}`+"\n", roundedStoreTime(time.Now()).Format(time.RFC3339))
+	if err := os.WriteFile(store.collectionPath(crashCollection), []byte(strings.Repeat(line, 3)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := store.count(crashCollection); err != nil || count != 2 {
+		t.Fatalf("retained count = %d, %v, want 2", count, err)
+	}
+}
+
 var _ appendFile = (*faultAppendFile)(nil)

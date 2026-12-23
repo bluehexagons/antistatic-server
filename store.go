@@ -574,7 +574,9 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 		return err
 	}
 
-	reader := bufio.NewReaderSize(io.LimitReader(file, s.limits.bytes), maxStoreLineBytes)
+	// One extra byte distinguishes a maximum-size final line without a
+	// newline from an oversized record that fills the buffer.
+	reader := bufio.NewReaderSize(io.LimitReader(file, s.limits.bytes), maxStoreLineBytes+1)
 	if offset > 0 {
 		_, _, _ = readStoreLine(reader) // The bounded read may begin in the middle of a record.
 	}
@@ -619,24 +621,18 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 	}
 }
 
+// readStoreLine borrows the reader's buffer until the next read. The buffer
+// must be larger than maxStoreLineBytes so every valid line fits in one slice.
 func readStoreLine(reader *bufio.Reader) ([]byte, bool, error) {
-	line := make([]byte, 0, 1024)
-	oversized := false
-	for {
-		fragment, err := reader.ReadSlice('\n')
-		if !oversized {
-			if len(line)+len(fragment) > maxStoreLineBytes {
-				line = nil
-				oversized = true
-			} else {
-				line = append(line, fragment...)
-			}
-		}
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		return line, oversized, err
+	line, err := reader.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return line, len(line) > maxStoreLineBytes, err
 	}
+	// Discard the entire oversized line, even if its suffix looks like JSON.
+	for err == bufio.ErrBufferFull {
+		_, err = reader.ReadSlice('\n')
+	}
+	return nil, true, err
 }
 
 // rewriteRecordsLocked replaces a collection's file with the latest records
@@ -801,5 +797,7 @@ func (s *reportStore) count(collection storeCollection) (int, error) {
 	defer s.mu.Unlock()
 	count := 0
 	err := scanRecordsLocked(s, collection, s.now(), func(recordHeader, int) { count++ })
-	return count, err
+	// A restored file can exceed the record limit until compaction succeeds.
+	// The overview must apply the same cap as readRecordsLocked.
+	return min(count, s.limits.records), err
 }
