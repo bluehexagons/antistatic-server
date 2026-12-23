@@ -231,6 +231,10 @@ rate limited.
 Other routes still require a forwarded identity when the peer is trusted, and
 malformed or conflicting forwarding headers are rejected even on `/health`.
 
+On HTTPS-only routes, a trusted proxy must also supply exactly one
+`X-Forwarded-Proto: https` header, even when it connects to the server over
+TLS. The header must describe the client connection.
+
 For example, when nginx runs on the same host and proxies to the Go server over loopback, use `-trust-proxy -trusted-proxy-cidrs 127.0.0.1/32`.
 If nginx connects over IPv6 loopback, include `::1/128` as well.
 Configure the proxy to overwrite one client identity header with its resolved
@@ -438,7 +442,10 @@ written twice. Ordinary shutdown drains records that were accepted into the
 queue before closing the store.
 
 The dependency-free admin UI is under `/admin/` and includes only the views
-enabled by the game profile. Every admin resource, including
+enabled by the game profile. The bare `/admin` URL redirects to `/admin/` before
+challenging for credentials so the Basic authentication scope stays under
+`/admin/`. Usernames cannot contain a colon. Neither credential may contain
+ASCII control characters. Every admin resource, including
 `/admin/style.css`, requires HTTP Basic authentication over
 TLS. `X-Forwarded-Proto: https` is accepted only when `-trust-proxy` is enabled
 and the immediate peer is in `-trusted-proxy-cidrs`. Do not expose Basic auth

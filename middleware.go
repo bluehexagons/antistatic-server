@@ -89,10 +89,25 @@ func getRequestID(r *http.Request) string {
 	return ""
 }
 
+func requestIsHTTPS(r *http.Request) bool {
+	// With a trusted proxy, TLS on this hop says nothing about the client hop.
+	if trustProxy && isTrustedProxy(remoteIP(r)) {
+		forwarded := r.Header.Values("X-Forwarded-Proto")
+		return len(forwarded) == 1 && strings.EqualFold(strings.TrimSpace(forwarded[0]), "https")
+	}
+	return r.TLS != nil
+}
+
+func isAdminPath(p string) bool {
+	return p == "/admin" || strings.HasPrefix(p, "/admin/")
+}
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cleanPath := path.Clean("/" + r.URL.Path)
-		adminRequest := cleanPath == "/admin" || strings.HasPrefix(cleanPath, "/admin/")
+		// ServeMux unescapes individual segments. A decoded dot or slash
+		// inside one can make path.Clean lose the admin prefix.
+		adminRequest := isAdminPath(r.URL.Path) || isAdminPath(cleanPath)
 		ingestionRequest := isIngestionPath(cleanPath)
 		if !adminRequest && !ingestionRequest {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -109,7 +124,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		if adminRequest {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+			adminHeaders(w.Header())
 		} else if cleanPath == "/" {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		} else {

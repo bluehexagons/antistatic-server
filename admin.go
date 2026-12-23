@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 )
 
 const maxAdminRows = 500
@@ -85,7 +84,7 @@ func newAdminHandler(store *reportStore, username, password, serviceName string,
 		store: store, usernameHash: sha256.Sum256([]byte(username)), passwordHash: sha256.Sum256([]byte(password)),
 		serviceName: serviceName, features: features, mux: http.NewServeMux(),
 	}
-	admin.mux.HandleFunc("GET /admin/", admin.overview)
+	admin.mux.HandleFunc("GET /admin/{$}", admin.overview)
 	admin.mux.HandleFunc("GET /admin/style.css", admin.style)
 	if features.CrashReports {
 		admin.mux.HandleFunc("GET /admin/crash", admin.crashes)
@@ -107,15 +106,26 @@ func newAdminHandler(store *reportStore, username, password, serviceName string,
 	return admin
 }
 
+func adminHeaders(h http.Header) {
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+}
+
 func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	if requestIsHTTPS(r) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+	adminHeaders(w.Header())
 	if !requestIsHTTPS(r) {
 		http.Error(w, "Admin requires HTTPS", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	// A Basic challenge at /admin would scope credential reuse to / (RFC 7617 §2.2).
+	if r.URL.Path == "/admin" {
+		if publicReadMethod(w, r) {
+			http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
+		}
 		return
 	}
 	username, password, ok := r.BasicAuth()
@@ -128,14 +138,6 @@ func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin.mux.ServeHTTP(w, r)
-}
-
-func requestIsHTTPS(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	forwarded := r.Header.Values("X-Forwarded-Proto")
-	return trustProxy && isTrustedProxy(remoteIP(r)) && len(forwarded) == 1 && strings.EqualFold(strings.TrimSpace(forwarded[0]), "https")
 }
 
 func latestRecords[T any](records []T) []T {
@@ -165,11 +167,7 @@ func (admin *adminServer) pageData() adminPageData {
 	return data
 }
 
-func (admin *adminServer) overview(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/admin/" {
-		http.NotFound(w, r)
-		return
-	}
+func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request) {
 	data := admin.pageData()
 	if admin.store != nil {
 		for i := range data.Sections {

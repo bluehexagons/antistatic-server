@@ -132,14 +132,20 @@ func TestAdminAcceptsForwardedHTTPSOnlyFromTrustedProxy(t *testing.T) {
 	admin := newAdminHandler(nil, "operator", "password", "Antistatic", DefaultConfig().Features)
 	for _, test := range []struct {
 		remote string
+		tls    bool
 		proto  []string
 		want   int
 	}{
-		{"10.1.2.3:1234", []string{"https"}, http.StatusOK},
-		{"10.1.2.3:1234", []string{"https", "http"}, http.StatusBadRequest},
-		{"198.51.100.10:1234", []string{"https"}, http.StatusBadRequest},
+		{"10.1.2.3:1234", false, []string{"https"}, http.StatusOK},
+		{"10.1.2.3:1234", false, []string{"https", "http"}, http.StatusBadRequest},
+		{"10.1.2.3:1234", true, []string{"https"}, http.StatusOK},
+		{"10.1.2.3:1234", true, []string{"http"}, http.StatusBadRequest},
+		{"10.1.2.3:1234", true, nil, http.StatusBadRequest},
+		{"10.1.2.3:1234", true, []string{"https, http"}, http.StatusBadRequest},
+		{"198.51.100.10:1234", true, []string{"http"}, http.StatusOK},
+		{"198.51.100.10:1234", false, []string{"https"}, http.StatusBadRequest},
 	} {
-		request := adminRequest(http.MethodGet, "/admin/", "operator", "password", false)
+		request := adminRequest(http.MethodGet, "/admin/", "operator", "password", test.tls)
 		request.RemoteAddr = test.remote
 		for _, proto := range test.proto {
 			request.Header.Add("X-Forwarded-Proto", proto)
@@ -284,6 +290,66 @@ func TestAdminRendersGameplayPerformanceAndNetplayRecords(t *testing.T) {
 		admin.ServeHTTP(recorder, adminRequest(http.MethodGet, test.target, "operator", "password", true))
 		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.want) {
 			t.Fatalf("%s response = %d, missing %q: %s", test.target, recorder.Code, test.want, recorder.Body.String())
+		}
+	}
+}
+
+func TestAdminChallengeScopeAndResponsePolicy(t *testing.T) {
+	app, err := newApplicationHandler(applicationConfig{AdminUsername: "operator", AdminPassword: "pass:word"}, newTestLobbyHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	limiter := newRateLimiter(60, 120, time.Minute)
+	t.Cleanup(limiter.Stop)
+	handler := newHTTPHandler(app, limiter)
+	for _, test := range []struct {
+		method, target string
+		secure, auth   bool
+		want           int
+	}{
+		{"GET", "/admin", false, false, 400},
+		{"GET", "/admin?discard=yes", true, false, 308},
+		{"HEAD", "/admin", true, true, 308},
+		{"POST", "/admin", true, false, 405},
+		{"GET", "/admin/", true, false, 401},
+		{"GET", "/admin/", true, true, 200},
+		{"GET", "/admin/style.css", true, true, 200},
+		{"GET", "/admin/unknown", true, true, 404},
+		{"OPTIONS", "/admin/%2e%2e/health", true, false, 401},
+		{"GET", "/admin/%2e%2e/health", true, true, 404},
+	} {
+		req := adminRequest(test.method, test.target, "", "", test.secure)
+		if test.auth {
+			req.SetBasicAuth("operator", "pass:word")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		h := rec.Header()
+		if rec.Code != test.want || (h.Get("WWW-Authenticate") != "") != (test.want == 401) {
+			t.Errorf("%+v got %d, challenge %q", test, rec.Code, h.Get("WWW-Authenticate"))
+		}
+		if test.want == 308 && h.Get("Location") != "/admin/" {
+			t.Errorf("%+v redirected to %q", test, h.Get("Location"))
+		}
+		if h.Get("Access-Control-Allow-Origin") != "" || h.Get("Cache-Control") != "no-store" ||
+			h.Get("Cross-Origin-Resource-Policy") != "same-origin" || h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||
+			!strings.Contains(h.Get("Content-Security-Policy"), "form-action 'none'") {
+			t.Errorf("%+v unexpected headers %v", test, h)
+		}
+	}
+}
+
+func TestAdminRejectsInvalidBasicCredentialsAtStartup(t *testing.T) {
+	for _, credentials := range []struct{ user, password string }{
+		{"operator:name", "secret"},
+		{"operator\t", "secret"},
+		{"operator", "secret\n"},
+		{"operator", "secret\x7f"},
+	} {
+		config := applicationConfig{AdminUsername: credentials.user, AdminPassword: credentials.password}
+		if err := config.validateAdminCredentials(); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("expected a configuration error without credentials, got %v", err)
 		}
 	}
 }

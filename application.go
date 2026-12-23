@@ -31,14 +31,29 @@ func (app *application) Close() {
 	app.reportLimiter.Stop()
 }
 
+func (c applicationConfig) validateAdminCredentials() error {
+	if (c.AdminUsername == "") != (c.AdminPassword == "") {
+		return errors.New("ANTISTATIC_ADMIN_USERNAME and ANTISTATIC_ADMIN_PASSWORD must both be set")
+	}
+	if strings.Contains(c.AdminUsername, ":") {
+		return errors.New("ANTISTATIC_ADMIN_USERNAME cannot contain a colon")
+	}
+	for _, value := range []string{c.AdminUsername, c.AdminPassword} {
+		if strings.IndexFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return errors.New("admin credentials cannot contain ASCII control characters")
+		}
+	}
+	return nil
+}
+
 func applicationConfigFromEnv(game Config) (applicationConfig, error) {
 	config := applicationConfig{
 		AdminUsername: os.Getenv("ANTISTATIC_ADMIN_USERNAME"),
 		AdminPassword: os.Getenv("ANTISTATIC_ADMIN_PASSWORD"),
 		Game:          game,
 	}
-	if (config.AdminUsername == "") != (config.AdminPassword == "") {
-		return applicationConfig{}, errors.New("ANTISTATIC_ADMIN_USERNAME and ANTISTATIC_ADMIN_PASSWORD must both be set")
+	if err := config.validateAdminCredentials(); err != nil {
+		return applicationConfig{}, err
 	}
 	security, err := parseSecurityTextConfig(os.Getenv("ANTISTATIC_SECURITY_CONTACT"), os.Getenv("ANTISTATIC_SECURITY_EXPIRES"))
 	if err != nil {
@@ -63,8 +78,8 @@ func applicationConfigFromEnv(game Config) (applicationConfig, error) {
 }
 
 func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*application, error) {
-	if (config.AdminUsername == "") != (config.AdminPassword == "") {
-		return nil, errors.New("admin username and password must both be configured")
+	if err := config.validateAdminCredentials(); err != nil {
+		return nil, err
 	}
 	if lobby == nil {
 		return nil, errors.New("lobby handler is required")
