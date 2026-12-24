@@ -67,6 +67,7 @@ func TestAdminSummarizesReports(t *testing.T) {
 		"REASON:Segfault version:1.0.0":           1,
 		`frame:"vector<int, 4>::at"`:              2,
 		`"int, 4"`:                                2,
+		" \u3000version:1.0.0\u3000 segfault\t":   2, // Any kind of space separates.
 		"frame:(none)":                            1,
 		"reason:":                                 3, // A field without a value asks for nothing yet.
 		"Vector<int, 4>::at":                      2, // Not a field, for all its colons.

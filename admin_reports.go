@@ -370,13 +370,19 @@ type filterTerm struct {
 
 // parseFilter splits a filter at its spaces, except for those within quotes.
 func parseFilter[T any](filter string, fields []adminField[T]) []filterTerm {
-	quoted := false
-	words := strings.FieldsFunc(strings.ToLower(filter), func(r rune) bool {
+	filter = strings.ToLower(filter)
+	var words []string
+	quoted, start := false, 0
+	for i, r := range filter {
 		if r == '"' {
 			quoted = !quoted
 		}
-		return !quoted && unicode.IsSpace(r)
-	})
+		if !quoted && unicode.IsSpace(r) {
+			words = append(words, filter[start:i])
+			start = i + utf8.RuneLen(r)
+		}
+	}
+	words = append(words, filter[start:])
 	var terms []filterTerm
 	for _, word := range words {
 		term := filterTerm{text: strings.ReplaceAll(word, `"`, "")}
