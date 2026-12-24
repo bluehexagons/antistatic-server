@@ -101,7 +101,7 @@ jobs:
           path: artifacts
 
       - name: Create release
-        uses: softprops/action-gh-release@20c2566187adce5203f00f6cb75b30519b75368d # v3.1.0
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: artifacts/*/*
           fail_on_unmatched_files: true
