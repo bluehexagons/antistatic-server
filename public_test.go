@@ -34,7 +34,7 @@ func TestPublicRoutes(t *testing.T) {
 			if get.Code != http.StatusOK || get.Header().Get("Content-Type") != route.contentType {
 				t.Fatalf("GET %s = %d, %q", route.path, get.Code, get.Header().Get("Content-Type"))
 			}
-			if get.Header().Get("X-Robots-Tag") != "noindex, nofollow" || get.Header().Get("Cache-Control") == "" {
+			if get.Header().Get("X-Robots-Tag") != "noindex, nofollow" || get.Header().Get("Cache-Control") != "no-cache" {
 				t.Fatalf("missing indexing or cache headers: %v", get.Header())
 			}
 			if route.path == "/robots.txt" && get.Body.String() != "User-agent: *\nDisallow: /\nAllow: /$\n" {
@@ -44,6 +44,13 @@ func TestPublicRoutes(t *testing.T) {
 			handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, route.path, nil))
 			if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != strconv.Itoa(get.Body.Len()) {
 				t.Fatalf("HEAD %s = %d, length %q, body length %d", route.path, head.Code, head.Header().Get("Content-Length"), head.Body.Len())
+			}
+			repeat := httptest.NewRequest(http.MethodGet, route.path, nil)
+			repeat.Header.Set("If-None-Match", get.Header().Get("ETag"))
+			unchanged := httptest.NewRecorder()
+			handler.ServeHTTP(unchanged, repeat)
+			if unchanged.Code != http.StatusNotModified || unchanged.Body.Len() != 0 {
+				t.Fatalf("unchanged %s = %d with %d bytes, want an empty 304", route.path, unchanged.Code, unchanged.Body.Len())
 			}
 			for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
 				rejected := httptest.NewRecorder()

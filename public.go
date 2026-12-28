@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,17 +22,18 @@ func publicReadMethod(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// staticPublicHandler serves a file built into the server. Its address stays the
+// same between releases, so browsers check it for changes on each visit.
 func staticPublicHandler(contentType string, content []byte) http.HandlerFunc {
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(content))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !publicReadMethod(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(content)
-		}
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", etag)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
 	}
 }
 
