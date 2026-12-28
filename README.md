@@ -962,7 +962,9 @@ and declares no public listener for it. Clients of both instances can use the
 owner's STUN responder. Each instance keeps its own HTTP port, data directory,
 lobbies and tickets.
 
-When using `--build-on`, add `--build-target-auto` the first time an instance
+When using `--build-on`, the builder needs Go 1.27.5 or later. Node is only for
+the protocol tooling, so the manifest leaves it out of deployment builds. Add
+`--build-target-auto` the first time an instance
 changes this option so its saved grant is regenerated. To move STUN to another
 instance, deploy both with the option switched in one command.
 

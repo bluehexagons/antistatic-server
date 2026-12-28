@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "build_runtimes": ["go"],
   "components": [
     {
       "name": "server",
