@@ -17,7 +17,7 @@ made-up clients that cannot meet real players.
 With no URL, checks the official servers and their STUN responder.
 
   --stun HOST:PORT  Check this STUN responder
-  --exercise        Always test lobbies and matchmaking
+  --exercise        Always test lobbies and matchmaking. Use it after a failed check
   --current         Fail if a server is older than this checkout's HEAD
   --help            Show this help`;
 
@@ -41,9 +41,9 @@ const servers = official
 const stunService = options.stun ?? (official ? 'stun.antistaticgame.com:3478' : undefined);
 
 const requestTimeoutMs = 10_000;
-// A deployment answers 503 for a few seconds while it replaces the server.
-const attempts = 6;
-const attemptIntervalMs = 5_000;
+// A deployment stops the server for a few seconds, perhaps during a check.
+const attempts = 3;
+const attemptIntervalMs = 10_000;
 const securityRenewalDays = 30;
 
 const get = (url) => fetch(url, { signal: AbortSignal.timeout(requestTimeoutMs) });
@@ -132,22 +132,40 @@ const send = async (method, url, body, token) => {
   return text === '' ? null : JSON.parse(text);
 };
 
+/** Runs every cleanup, even if some fail. Their errors matter only if the test itself passed. */
+const withCleanup = async (test, cleanups) => {
+  let results = [];
+  try {
+    await test();
+  } finally {
+    results = await Promise.allSettled(cleanups().map((cleanup) => cleanup()));
+  }
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
+};
+
 const randomID = () => `check-${randomBytes(12).toString('hex')}`;
 const ports = [45_871, 45_872];
 
 const exerciseLobby = async (server) => {
   const url = `${server}/api/v1/lobbies/${randomID()}`;
   const members = [];
-  try {
-    for (const port of ports) members.push({ port, ...(await send('PUT', url, { port })) });
-    assert.deepEqual(
-      members[1].lobby.members.map((member) => member.endpoints[0].port).toSorted(),
-      ports,
-      'both players are in the lobby',
-    );
-  } finally {
-    for (const { port, token } of members) await send('DELETE', url, { port }, token);
-  }
+  await withCleanup(
+    async () => {
+      for (const port of ports) members.push({ port, ...(await send('PUT', url, { port })) });
+      assert.deepEqual(
+        members[1].lobby.members.map((member) => member.endpoints[0].port).toSorted(),
+        ports,
+        'the lobby does not hold both players',
+      );
+    },
+    () =>
+      members.map(
+        ({ port, token }) =>
+          () =>
+            send('DELETE', url, { port }, token),
+      ),
+  );
 };
 
 const exerciseMatch = async (server, claims) => {
@@ -161,20 +179,35 @@ const exerciseMatch = async (server, claims) => {
     player.token = response.token;
     return response;
   };
-  try {
-    assert.equal((await search(players[0])).status, 'waiting');
-    const second = await search(players[1]);
-    const first = await search(players[0]);
-    assert.deepEqual([first.status, second.status], ['matched', 'matched']);
-    assert.equal(first.match.id, second.match.id);
-    assert.deepEqual([first.match.role, second.match.role].toSorted(), ['client', 'host']);
-    assert.equal(first.match.peer.endpoints[0].port, ports[1]);
-    assert.equal(second.match.peer.endpoints[0].port, ports[0]);
-  } finally {
-    for (const { url, claim, token } of players) {
-      if (token !== undefined) await send('DELETE', url, claim, token);
-    }
-  }
+  const name = claims[0].match_code ? 'Match by Code' : 'Quick Play';
+  await withCleanup(
+    async () => {
+      assert.equal((await search(players[0])).status, 'waiting', `${name}: matched too early`);
+      const second = await search(players[1]);
+      const first = await search(players[0]);
+      const matched = first.status === 'matched' && second.status === 'matched';
+      assert(matched, `${name}: two players were ${first.status} and ${second.status}`);
+      assert.equal(first.match.id, second.match.id, `${name}: the players got different matches`);
+      assert.deepEqual(
+        [first.match.role, second.match.role].toSorted(),
+        ['client', 'host'],
+        `${name}: a match needs one host`,
+      );
+      assert.deepEqual(
+        [second, first].map((response) => response.match.peer.endpoints[0].port),
+        ports,
+        `${name}: the players got the wrong addresses`,
+      );
+    },
+    () =>
+      players
+        .filter(({ token }) => token !== undefined)
+        .map(
+          ({ url, claim, token }) =>
+            () =>
+              send('DELETE', url, claim, token),
+        ),
+  );
 };
 
 const randomCode = () =>
@@ -193,18 +226,23 @@ const exercise = async (server) => {
   ]);
 };
 
-const checkServer = async (server) => {
-  const health = await retry(() => getJSON(`${server}/health`));
-  assert.equal(health.status, 'ok');
-  const results = [checkVersion(health.version)];
-  assert(Array.isArray((await getJSON(`${server}/events`)).events), '/events lists the events');
-  results.push(await checkSecurityTxt(server));
-  // The counts start over with the server, so this runs once after each restart.
-  if (options.exercise || health.lobbies_created === 0 || health.successful_matches === 0) {
-    await exercise(server);
-    results.push('lobby, Quick Play and Match by Code work');
-  }
-  return results;
+const checkServer = (server) => {
+  let mustExercise = options.exercise;
+  return retry(async () => {
+    const health = await getJSON(`${server}/health`);
+    assert.equal(health.status, 'ok');
+    const results = [checkVersion(health.version)];
+    assert(Array.isArray((await getJSON(`${server}/events`)).events), '/events lists no events');
+    results.push(await checkSecurityTxt(server));
+    // The counts start over with the server, so this runs once after each
+    // restart. A failed attempt may leave them above zero: keep trying.
+    mustExercise ||= health.lobbies_created === 0 || health.successful_matches === 0;
+    if (mustExercise) {
+      await exercise(server);
+      results.push('lobby, Quick Play and Match by Code work');
+    }
+    return results;
+  });
 };
 
 const magicCookie = 0x2112a442;
@@ -275,7 +313,8 @@ const checkSTUN = async (service) => {
 };
 
 const checks = servers.map((server) => [server, checkServer(server)]);
-if (stunService !== undefined) checks.push([`STUN ${stunService}`, checkSTUN(stunService)]);
+if (stunService !== undefined)
+  checks.push([`STUN ${stunService}`, retry(() => checkSTUN(stunService))]);
 await Promise.allSettled(checks.map(([, check]) => check));
 for (const [name, check] of checks) {
   try {

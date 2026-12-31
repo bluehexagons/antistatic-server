@@ -982,7 +982,8 @@ players. `--current` fails unless the servers run this checkout's commit, so pul
 the deployed branch first.
 
 The [Deployment workflow](.github/workflows/deployment.yml) runs the same check
-every hour, and GitHub emails whoever last changed its schedule when it fails. It also fails 30 days
+every hour, and GitHub emails whoever last changed its schedule when it fails. After a
+failure it repeats the lobby and match tests until they pass. It also fails 30 days
 before `security.txt` expires; any deployment renews it. GitHub pauses scheduled
 workflows after 60 days without a commit.
 

@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -29,5 +30,16 @@ jobs:
           # History and tags show how far a server is behind main.
           fetch-depth: 0
 
+      # The failed run may have used up the signs of a restart. Test everything
+      # until it works again.
       - name: Check servers
-        run: node scripts/check-deployment.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last="$(gh run list --workflow deployment.yml --status completed --limit 1 --json conclusion --jq '.[].conclusion' || true)"
+          echo "Last check: ${last:-none}"
+          if [[ "$last" == success ]]; then
+            node scripts/check-deployment.mjs
+          else
+            node scripts/check-deployment.mjs --exercise
+          fi
