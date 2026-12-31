@@ -107,6 +107,12 @@ func collectionRetention(collection storeCollection) time.Duration {
 	}
 }
 
+var storeReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, maxStoreLineBytes+1)
+	},
+}
+
 // recordHeader holds the fields the store itself relies on. Records without
 // an event ID are not deduplicated by one.
 type recordHeader struct {
@@ -118,9 +124,35 @@ type recordHeader struct {
 
 func (h *recordHeader) header() *recordHeader { return h }
 
+func (h *recordHeader) serverTime() time.Time { return h.ServerTime }
+
+func (h *recordHeader) restoreEventID(digests map[string]string) {
+	if eventID, ok := digests[h.EventID]; ok {
+		h.EventID = eventID
+	}
+}
+
+// recordTimestamp decodes only the server timestamp while still validating the
+// entire JSON line, avoiding string allocations during count scans.
+type recordTimestamp struct {
+	ServerTime time.Time `json:"server_time"`
+}
+
+func (t *recordTimestamp) serverTime() time.Time { return t.ServerTime }
+
+func (*recordTimestamp) restoreEventID(map[string]string) {}
+
+// scannableRecord lets scanRecordsLocked inspect timestamps without allocating
+// unneeded fields when counting records.
+type scannableRecord[T any] interface {
+	*T
+	serverTime() time.Time
+	restoreEventID(digests map[string]string)
+}
+
 // recordPointer lets generic code reach the header embedded in a record type.
 type recordPointer[T any] interface {
-	*T
+	scannableRecord[T]
 	header() *recordHeader
 }
 
@@ -616,7 +648,7 @@ func readRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 // oldest first. The date of a record ahead of the clock cannot expire it: the
 // clock was fast when it was written or is slow now, as it can be just after
 // booting. It is at least as old as every later record, so it expires with one.
-func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, visit func(record T, size int)) error {
+func scanRecordsLocked[T any, P scannableRecord[T]](s *reportStore, collection storeCollection, now time.Time, visit func(record T, size int)) error {
 	if !s.enabled[collection] {
 		return errCollectionDisabled
 	}
@@ -642,7 +674,12 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 
 	// One extra byte distinguishes a maximum-size final line without a
 	// newline from an oversized record that fills the buffer.
-	reader := bufio.NewReaderSize(io.LimitReader(file, size-offset), maxStoreLineBytes+1)
+	reader := storeReaderPool.Get().(*bufio.Reader)
+	reader.Reset(io.LimitReader(file, size-offset))
+	defer func() {
+		reader.Reset(nil)
+		storeReaderPool.Put(reader)
+	}()
 	if size > s.limits.bytes {
 		if _, _, err := readStoreLine(reader); err != nil && err != io.EOF {
 			return err
@@ -661,26 +698,29 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 	}
 	cutoff := now.Add(-collectionRetention(collection))
 	futureCutoff := now.Add(storeTimePrecision)
+	digests := s.eventDigests[collection]
+	var record T
+	var zero T
 	for {
 		line, oversized, readErr := readStoreLine(reader)
 		if readErr != nil && readErr != io.EOF {
 			return readErr
 		}
-		var record T
-		if !oversized && len(line) > 0 && json.Unmarshal(line, &record) == nil {
-			header := P(&record).header()
-			if eventID, ok := s.eventDigests[collection][header.EventID]; ok {
-				header.EventID = eventID
-			}
-			switch recordedAt := header.ServerTime; {
-			case recordedAt.IsZero(): // Every stored record has a date.
-			case recordedAt.After(futureCutoff):
-				ahead = append(ahead, sizedRecord{record, len(line)})
-			case recordedAt.Before(cutoff):
-				ahead = nil
-			default:
-				visitAhead()
-				visit(record, len(line))
+		if !oversized && len(line) > 0 {
+			record = zero
+			if json.Unmarshal(line, &record) == nil {
+				ptr := P(&record)
+				ptr.restoreEventID(digests)
+				switch recordedAt := ptr.serverTime(); {
+				case recordedAt.IsZero(): // Every stored record has a date.
+				case recordedAt.After(futureCutoff):
+					ahead = append(ahead, sizedRecord{record, len(line)})
+				case recordedAt.Before(cutoff):
+					ahead = nil
+				default:
+					visitAhead()
+					visit(record, len(line))
+				}
 			}
 		}
 		if readErr == io.EOF {
@@ -899,7 +939,7 @@ func (s *reportStore) netplay() ([]netplayRecord, error) {
 func (s *reportStore) count(collection storeCollection, since time.Time) (total, recent int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err = scanRecordsLocked(s, collection, s.now(), func(record recordHeader, _ int) {
+	err = scanRecordsLocked(s, collection, s.now(), func(record recordTimestamp, _ int) {
 		total++
 		if !record.ServerTime.Before(since) {
 			recent++

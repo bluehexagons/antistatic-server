@@ -160,7 +160,7 @@ var adminActivityWindows = adminWindows[1:]
 
 // activity gathers the matchmaking of a window into the periods that it shows.
 func (window adminWindow) activity(hours []activityBucket) (periods []adminActivity, total adminActivity) {
-	if window.Key == "24h" {
+	if window.Key == "24h" && len(hours) > 24 {
 		hours = hours[len(hours)-24:]
 	}
 	for group := range slices.Chunk(hours, window.group) {
@@ -172,6 +172,13 @@ func (window adminWindow) activity(hours []activityBucket) (periods []adminActiv
 		periods = append(periods, period)
 	}
 	return periods, total
+}
+
+func (window adminWindow) recentActivity(metrics *serverMetrics, now time.Time) (periods []adminActivity, total adminActivity) {
+	if window.Key == "24h" {
+		return window.activity(metrics.recentActivityHours(now, 24))
+	}
+	return window.activity(metrics.recentActivity(now))
 }
 
 func searchChart(title string, window adminWindow, periods []adminActivity) adminChart {
@@ -188,7 +195,7 @@ func (admin *adminServer) queueTimes(w http.ResponseWriter, _ *http.Request, pag
 	if page.refused(w) {
 		return
 	}
-	periods, total := window.activity(admin.lobby.Metrics.recentActivity(page.Now))
+	periods, total := window.recentActivity(&admin.lobby.Metrics, page.Now)
 	chart := searchChart("Players by how their search ended", window, periods)
 	slices.Reverse(periods)
 	writeHTML(w, adminQueueTimesTemplate, struct {
@@ -241,7 +248,7 @@ func (admin *adminServer) matchResults(w http.ResponseWriter, _ *http.Request, p
 	if page.refused(w) {
 		return
 	}
-	_, total := window.activity(admin.lobby.Metrics.recentActivity(page.Now))
+	_, total := window.recentActivity(&admin.lobby.Metrics, page.Now)
 	data := struct {
 		adminPageData
 		Windows    adminChoice

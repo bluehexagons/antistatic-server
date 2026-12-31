@@ -84,18 +84,33 @@ func countTraffic(ring []trafficBucket, period time.Duration, now time.Time, sta
 	bucket.count(status)
 }
 
-// recentTraffic copies a ring in time order, ending with the current period.
-func recentTraffic(ring []trafficBucket, period time.Duration, now time.Time) []trafficBucket {
-	recent := make([]trafficBucket, len(ring))
-	first := now.UTC().Truncate(period).Add(-time.Duration(len(ring)-1) * period)
+// recentTraffic copies the latest count periods of a ring in time order, ending
+// with the current period.
+func recentTrafficCount(ring []trafficBucket, period time.Duration, now time.Time, count int) []trafficBucket {
+	if count > len(ring) {
+		count = len(ring)
+	}
+	recent := make([]trafficBucket, count)
+	first := now.UTC().Truncate(period).Add(-time.Duration(count-1) * period)
+	idx := ringIndex(first, period, len(ring))
 	for i := range recent {
 		start := first.Add(time.Duration(i) * period)
-		recent[i].Start = start
-		if bucket := ring[ringIndex(start, period, len(ring))]; bucket.Start.Equal(start) {
+		if bucket := ring[idx]; bucket.Start.Equal(start) {
 			recent[i] = bucket
+		} else {
+			recent[i].Start = start
+		}
+		idx++
+		if idx == len(ring) {
+			idx = 0
 		}
 	}
 	return recent
+}
+
+// recentTraffic copies a ring in time order, ending with the current period.
+func recentTraffic(ring []trafficBucket, period time.Duration, now time.Time) []trafficBucket {
+	return recentTrafficCount(ring, period, now, len(ring))
 }
 
 // tally counts events by key. A full tally makes room by forgetting the key
@@ -376,6 +391,13 @@ type trafficSnapshot struct {
 	Missing          []tallyEntry[missingURL]
 	ForgottenCauses  int64
 	ForgottenMissing int64
+}
+
+func (t *httpTraffic) overviewBuckets(now time.Time) (minutes, hours []trafficBucket) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return recentTrafficCount(t.minutes[:], time.Minute, now, trafficMinutes),
+		recentTrafficCount(t.hours[:], time.Hour, now, 24)
 }
 
 func (t *httpTraffic) snapshot(now time.Time) trafficSnapshot {

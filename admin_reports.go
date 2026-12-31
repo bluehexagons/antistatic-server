@@ -140,13 +140,16 @@ func registerAdminCollection[T any, P recordPointer[T]](admin *adminServer, c ad
 		Key: "version", Name: "Version", Value: func(record T) string { return header(record).AppVersion },
 	})
 	text := func(record T) []string {
-		all := []string{header(record).ID}
+		var extra []string
+		if c.text != nil {
+			extra = c.text(record)
+		}
+		all := make([]string, 0, 1+len(fields)+len(extra))
+		all = append(all, header(record).ID)
 		for _, field := range fields {
 			all = append(all, field.Value(record))
 		}
-		if c.text != nil {
-			all = append(all, c.text(record)...)
-		}
+		all = append(all, extra...)
 		return all
 	}
 
@@ -290,40 +293,53 @@ func summarize[T any](page adminPageData, records []T, times []time.Time, fields
 		selected = append(selected, term.field)
 	}
 	var numbers []float64
-	for _, record := range records {
-		if number, ok := measure.of(record); ok {
-			numbers = append(numbers, number)
+	if measure.value != nil {
+		numbers = make([]float64, 0, len(records))
+		for _, record := range records {
+			if number, ok := measure.of(record); ok {
+				numbers = append(numbers, number)
+			}
 		}
 	}
 	summary.Measured = measure.describe(numbers)
 	for _, field := range fields {
 		breakdown := adminBreakdown{Name: field.Name, Wide: field.wide}
+		measureField := !field.unmeasured && measure.value != nil
 		if !field.unmeasured {
 			breakdown.Measure = measure.Label
 		}
-		counts, numbers := make(map[string]int), make(map[string][]float64)
+		counts := make(map[string]int)
+		var fieldNumbers map[string][]float64
+		if measureField {
+			fieldNumbers = make(map[string][]float64)
+		}
 		for _, record := range records {
 			value := fieldValue(field, record)
 			counts[value]++
-			if number, ok := measure.of(record); ok && !field.unmeasured {
-				numbers[value] = append(numbers[value], number)
+			if measureField {
+				if number, ok := measure.of(record); ok {
+					fieldNumbers[value] = append(fieldNumbers[value], number)
+				}
 			}
 		}
 		shares := make([]adminShare, 0, len(counts))
 		for value, count := range counts {
 			shares = append(shares, adminShare{Value: value, Count: count})
 		}
-		slices.SortFunc(shares, func(a, b adminShare) int { return cmp.Or(b.Count-a.Count, strings.Compare(a.Value, b.Value)) })
+		slices.SortFunc(shares, func(a, b adminShare) int {
+			return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.Value, b.Value))
+		})
 		if len(shares) > maxAdminRows {
 			shares, breakdown.Hidden = shares[:maxAdminRows], len(shares)-maxAdminRows
 		}
+		fieldSelected := slices.Contains(selected, field.Key)
 		for i := range shares {
 			share := &shares[i]
 			share.Width = 100 * float64(share.Count) / float64(shares[0].Count)
 			if breakdown.Measure != "" {
-				share.Measured = measure.describe(numbers[share.Value])
+				share.Measured = measure.describe(fieldNumbers[share.Value])
 			}
-			if !slices.Contains(selected, field.Key) {
+			if !fieldSelected {
 				share.Link = page.Query.withTerm(field.Key, share.Value)
 			}
 		}
@@ -399,6 +415,77 @@ func parseFilter[T any](filter string, fields []adminField[T]) []filterTerm {
 	return terms
 }
 
+func isASCIIString(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// containsLowerASCII reports whether s contains lowerNeedle (already lowercased
+// ASCII) ignoring ASCII case, falling back to full lowercasing if s has non-ASCII
+// bytes so Unicode case-folding semantics stay exact.
+func containsLowerASCII(s, lowerNeedle string) bool {
+	if len(lowerNeedle) == 0 {
+		return true
+	}
+	if !isASCIIString(s) {
+		return strings.Contains(strings.ToLower(s), lowerNeedle)
+	}
+	n := len(lowerNeedle)
+	if len(s) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func equalLower(s, lowerValue string) bool {
+	if isASCIIString(s) && isASCIIString(lowerValue) {
+		if len(s) != len(lowerValue) {
+			return false
+		}
+		for i := range len(s) {
+			b := s[i]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerValue[i] {
+				return false
+			}
+		}
+		return true
+	}
+	return strings.ToLower(s) == lowerValue
+}
+
 // filterRows keeps the rows that have everything a filter asks for. It reuses
 // the given slice.
 func filterRows[T any](rows []T, filter string, text func(T) []string, fields []adminField[T]) []T {
@@ -406,16 +493,58 @@ func filterRows[T any](rows []T, filter string, text func(T) []string, fields []
 	if len(terms) == 0 {
 		return rows
 	}
+	type resolvedFieldTerm struct {
+		fieldIndex int
+		value      string
+	}
+	var fieldTerms []resolvedFieldTerm
+	var textTerms []string
+	allSimpleText := true
+	for _, term := range terms {
+		if term.field != "" {
+			if idx := slices.IndexFunc(fields, func(field adminField[T]) bool { return field.Key == term.field }); idx >= 0 {
+				fieldTerms = append(fieldTerms, resolvedFieldTerm{fieldIndex: idx, value: term.text})
+				continue
+			}
+		}
+		if strings.IndexByte(term.text, '\n') >= 0 || !isASCIIString(term.text) {
+			allSimpleText = false
+		}
+		textTerms = append(textTerms, term.text)
+	}
+
 	return slices.DeleteFunc(rows, func(row T) bool {
-		all := strings.ToLower(strings.Join(text(row), "\n"))
-		return slices.ContainsFunc(terms, func(term filterTerm) bool {
-			for _, field := range fields {
-				if field.Key == term.field {
-					return strings.ToLower(fieldValue(field, row)) != term.text
+		for _, ft := range fieldTerms {
+			if !equalLower(fieldValue(fields[ft.fieldIndex], row), ft.value) {
+				return true
+			}
+		}
+		if len(textTerms) == 0 {
+			return false
+		}
+		parts := text(row)
+		if allSimpleText {
+			for _, term := range textTerms {
+				matched := false
+				for _, part := range parts {
+					if containsLowerASCII(part, term) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return true
 				}
 			}
-			return !strings.Contains(all, term.text)
-		})
+			return false
+		}
+		all := strings.ToLower(strings.Join(parts, "\n"))
+		for _, term := range textTerms {
+			if !strings.Contains(all, term) {
+				return true
+			}
+		}
+		return false
 	})
 }
 

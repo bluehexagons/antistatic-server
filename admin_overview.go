@@ -29,13 +29,21 @@ func (c adminCapacity) Share() float64 {
 	return 100 * float64(c.Used) / float64(c.Limit)
 }
 
-func (h *lobbyHandler) capacity() (limits []adminCapacity, lobbyPlayers int) {
+func (h *lobbyHandler) capacity(now time.Time) (limits []adminCapacity, lobbyPlayers, searching int) {
 	h.Mu.RLock()
 	defer h.Mu.RUnlock()
 	for _, lobby := range h.Lobbies {
 		lobby.Mu.RLock()
 		lobbyPlayers += len(lobby.Members)
 		lobby.Mu.RUnlock()
+	}
+	timeout := h.Config.Timeouts.MatchmakingTicket.Duration()
+	for _, tickets := range h.Waiting {
+		for _, ticket := range tickets {
+			if ticket.waiting(now, timeout) {
+				searching++
+			}
+		}
 	}
 	return []adminCapacity{
 		{"Lobbies", len(h.Lobbies), maxLobbies},
@@ -45,7 +53,7 @@ func (h *lobbyHandler) capacity() (limits []adminCapacity, lobbyPlayers int) {
 		{"Match by Code leases", len(h.TagLeases), maxMatchmakingTagLeases},
 		{"Registrations protected against replay", len(h.Generations), maxMatchmakingGenerations},
 		{"Queues with statistics", len(h.Queues), maxMatchmakingQueues},
-	}, lobbyPlayers
+	}, lobbyPlayers, searching
 }
 
 // adminNotice is something that the overview brings up before anything else.
@@ -77,20 +85,18 @@ func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, page 
 		CapacityNotice: adminCapacityNotice, Problems: admin.log.latest(true),
 	}
 	data.Problems = data.Problems[:min(adminRecentProblems, len(data.Problems))]
-	for _, queue := range lobby.queueSummaries(page.Now) {
-		data.Searching += queue.Waiting
-	}
 
 	day := adminWindowNamed("24h")
-	traffic := lobby.Metrics.traffic.snapshot(page.Now)
-	_, data.Hour = adminWindowNamed("1h").buckets(traffic)
-	buckets, _ := day.buckets(traffic)
-	data.Traffic = trafficChart("Requests, last 24 hours", []chartSeries{{"requests", "Successful"}, clientErrorSeries, serverErrorSeries}, day, buckets,
+	minutes, hours := lobby.Metrics.traffic.overviewBuckets(page.Now)
+	for _, bucket := range minutes {
+		data.Hour.add(bucket)
+	}
+	data.Traffic = trafficChart("Requests, last 24 hours", []chartSeries{{"requests", "Successful"}, clientErrorSeries, serverErrorSeries}, day, hours,
 		func(bucket trafficBucket) []int64 {
 			return []int64{bucket.Requests - bucket.Errors(), bucket.ClientErrors, bucket.ServerErrors}
 		})
 	data.Traffic.Link = "/admin/traffic"
-	periods, total := day.activity(lobby.Metrics.recentActivity(page.Now))
+	periods, total := day.activity(lobby.Metrics.recentActivityHours(page.Now, 24))
 	data.Day = total
 	data.Searches = searchChart("Players searching, last 24 hours", day, periods)
 	data.Searches.Link = "/admin/matchmaking"
@@ -103,8 +109,9 @@ func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, page 
 		}
 		data.Notices = append(data.Notices, adminNotice{text, "/admin/errors?status=5xx", "See what failed"})
 	}
-	capacity, lobbyPlayers := lobby.capacity()
+	capacity, lobbyPlayers, searching := lobby.capacity(page.Now)
 	data.LobbyPlayers = lobbyPlayers
+	data.Searching = searching
 	for _, limit := range capacity {
 		if limit.Share() >= adminCapacityNotice {
 			text := limit.Name + ": " + formatCount(limit.Used) + " of " + formatCount(limit.Limit) + " in use."
@@ -129,7 +136,7 @@ func (admin *adminServer) overview(w http.ResponseWriter, _ *http.Request, page 
 }
 
 func (admin *adminServer) health(w http.ResponseWriter, _ *http.Request, page adminPageData) {
-	capacity, _ := admin.lobby.capacity()
+	capacity, _, _ := admin.lobby.capacity(page.Now)
 	writeHTML(w, adminHealthTemplate, struct {
 		adminPageData
 		Health   healthResponse

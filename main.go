@@ -150,9 +150,21 @@ func writeHTML(w http.ResponseWriter, page *template.Template, data any) {
 	writeHTMLStatus(w, http.StatusOK, page, data)
 }
 
+var htmlBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 8192))
+	},
+}
+
 func writeHTMLStatus(w http.ResponseWriter, status int, page *template.Template, data any) {
-	var body bytes.Buffer
-	if err := page.Execute(&body, data); err != nil {
+	body := htmlBufferPool.Get().(*bytes.Buffer)
+	body.Reset()
+	defer func() {
+		if body.Cap() <= 256<<10 {
+			htmlBufferPool.Put(body)
+		}
+	}()
+	if err := page.Execute(body, data); err != nil {
 		slog.Error("Page rendering failed", "error", err)
 		http.Error(w, "Page unavailable", http.StatusInternalServerError)
 		return

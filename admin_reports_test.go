@@ -167,3 +167,38 @@ func TestReportChartCoversTheRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterRowsHandlesUnicodeAndQuotedNewlines(t *testing.T) {
+	type row struct {
+		cat   string
+		lines []string
+	}
+	rows := []row{
+		{cat: "CAFÉ", lines: []string{"Alpha", "Beta"}},
+		{cat: "bug", lines: []string{"Résumé crash", "main"}},
+		{cat: "other", lines: []string{"Kelvin \u212A", "tail"}},
+	}
+	fields := []adminField[row]{
+		{Key: "cat", Name: "Cat", Value: func(r row) string { return r.cat }},
+	}
+	text := func(r row) []string {
+		return append([]string{r.cat}, r.lines...)
+	}
+
+	for _, tc := range []struct {
+		filter string
+		want   int
+	}{
+		{"cat:café", 1},
+		{"résumé", 1},
+		{"kelvin k", 1},
+		{"\"alpha\nbeta\"", 1},
+		{"cat:bug main", 1},
+		{"cat:bug alpha", 0},
+	} {
+		got := filterRows(slices.Clone(rows), tc.filter, text, fields)
+		if len(got) != tc.want {
+			t.Errorf("filterRows(%q) = %d rows, want %d", tc.filter, len(got), tc.want)
+		}
+	}
+}
