@@ -87,6 +87,9 @@ func countTraffic(ring []trafficBucket, period time.Duration, now time.Time, sta
 // recentTraffic copies the latest count periods of a ring in time order, ending
 // with the current period.
 func recentTrafficCount(ring []trafficBucket, period time.Duration, now time.Time, count int) []trafficBucket {
+	if count <= 0 {
+		return nil
+	}
 	if count > len(ring) {
 		count = len(ring)
 	}

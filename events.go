@@ -43,14 +43,17 @@ func (c *eventsCache) get(defs []QueueEventConfig, now time.Time) []recurringQue
 	if len(defs) == 0 {
 		return emptyRecurringEvents
 	}
+	// Strip any monotonic clock reading so wall-clock steps (e.g. NTP) are
+	// compared consistently against UTC schedule boundaries.
+	nowUTC := now.UTC().Round(0)
 	if cached := c.entry.Load(); cached != nil &&
 		len(cached.defs) == len(defs) &&
 		&cached.defs[0] == &defs[0] &&
-		!now.Before(cached.validFrom) &&
-		now.Before(cached.validUntil) {
+		!nowUTC.Before(cached.validFrom) &&
+		nowUTC.Before(cached.validUntil) {
 		return cached.events
 	}
-	events := recurringQueueEvents(defs, now)
+	events := recurringQueueEvents(defs, nowUTC)
 	var validUntil time.Time
 	for _, event := range events {
 		change := event.StartsAtUTC
@@ -63,7 +66,7 @@ func (c *eventsCache) get(defs []QueueEventConfig, now time.Time) []recurringQue
 	}
 	c.entry.Store(&cachedRecurringEvents{
 		defs:       defs,
-		validFrom:  now,
+		validFrom:  nowUTC,
 		validUntil: validUntil,
 		events:     events,
 	})

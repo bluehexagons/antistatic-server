@@ -1973,4 +1973,29 @@ func TestMatchmakingQueueStatsLRUEvictionOrder(t *testing.T) {
 		t.Fatalf("second eviction picked wrong pool: oldest=%v refreshed=%v len=%d",
 			h.Queues[oldest] != nil, h.Queues[refreshed] != nil, len(h.Queues))
 	}
+
+	// Updating either the tail or a middle entry backward in time must reorder it
+	// ahead of older entries so eviction still picks the lowest lastActive.
+	h2 := newTestLobbyHandler()
+	h2.Mu.Lock()
+	defer h2.Mu.Unlock()
+	a, b, c := testPool("code.a"), testPool("code.b"), testPool("code.c")
+	h2.queueStatsLocked(a, base.Add(10*time.Second))
+	h2.queueStatsLocked(b, base.Add(20*time.Second))
+	h2.queueStatsLocked(c, base.Add(30*time.Second))
+	h2.queueStatsLocked(b, base.Add(5*time.Second)) // Strict middle moves backward before a.
+	if got := h2.queueOrder.Front().Value.(*MatchmakingQueue).pool; got != b {
+		t.Fatalf("middle backward update front = %v, want %v", got, b)
+	}
+	h2.queueStatsLocked(c, base.Add(1*time.Second)) // Tail moves backward before b.
+	if got := h2.queueOrder.Front().Value.(*MatchmakingQueue).pool; got != c {
+		t.Fatalf("tail backward update front = %v, want %v", got, c)
+	}
+	h2.queueStatsLocked(c, base.Add(15*time.Second)) // Front moves forward past a (b=5, a=10, c=15).
+	if got := h2.queueOrder.Front().Value.(*MatchmakingQueue).pool; got != b {
+		t.Fatalf("forward update front = %v, want %v", got, b)
+	}
+	if got := h2.queueOrder.Back().Value.(*MatchmakingQueue).pool; got != c {
+		t.Fatalf("forward update back = %v, want %v", got, c)
+	}
 }

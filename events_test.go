@@ -167,4 +167,12 @@ func TestEventsCacheHandlesBoundariesAndPastTimestamps(t *testing.T) {
 	if ev := cache.get(defs, atEnd); ev[0].Active {
 		t.Fatalf("at end = %+v, want inactive", ev[0])
 	}
+
+	// Verify monotonic clock is stripped when caching: validFrom must have no
+	// monotonic reading so wall-clock steps backward invalidate the cache.
+	live := time.Now()
+	_ = cache.get(defs, live)
+	if stored := cache.entry.Load(); stored == nil || stored.validFrom.String() != live.UTC().Round(0).String() {
+		t.Fatalf("cached validFrom retained monotonic reading or wrong time: %+v", stored)
+	}
 }

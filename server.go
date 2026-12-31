@@ -354,6 +354,9 @@ func (m *serverMetrics) recentActivity(now time.Time) []activityBucket {
 }
 
 func (m *serverMetrics) recentActivityHours(now time.Time, count int) []activityBucket {
+	if count <= 0 {
+		return nil
+	}
 	if count > activityBucketCount {
 		count = activityBucketCount
 	}
@@ -852,6 +855,7 @@ func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckI
 	defer h.Mu.Unlock()
 	now = time.Now()
 	lobby = h.liveLobbyLocked(storageKey, now)
+	created := false
 	if lobby == nil {
 		if token != "" {
 			return lobbyResponse{}, errLobbyMemberTokenMismatch
@@ -864,13 +868,20 @@ func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckI
 		}
 		lobby = &Lobby{Key: key}
 		h.Lobbies[storageKey] = lobby
-		h.Metrics.recordLobbyCreated()
+		created = true
 	}
 	lobby.Mu.Lock()
 	memberToken, err := lobby.checkInLocked(ip, request.Port, token, request.LocalIPs, request.LocalEndpoints, now)
 	if err != nil {
+		if created {
+			lobby.retired = true
+			delete(h.Lobbies, storageKey)
+		}
 		lobby.Mu.Unlock()
 		return lobbyResponse{}, err
+	}
+	if created {
+		h.Metrics.recordLobbyCreated()
 	}
 	snapshot := lobby.snapshotForLocked(ip)
 	lobby.Mu.Unlock()

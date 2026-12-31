@@ -1047,15 +1047,17 @@ func (h *lobbyHandler) recordQueueActivityLocked(stats *MatchmakingQueue) {
 		return
 	}
 	back := h.queueOrder.Back()
-	if stats.orderEntry == back || !stats.lastActive.Before(back.Value.(*MatchmakingQueue).lastActive) {
-		if stats.orderEntry != back {
-			h.queueOrder.MoveToBack(stats.orderEntry)
+	if stats.orderEntry == back {
+		if prev := back.Prev(); prev == nil || !stats.lastActive.Before(prev.Value.(*MatchmakingQueue).lastActive) {
+			return
 		}
+	} else if !stats.lastActive.Before(back.Value.(*MatchmakingQueue).lastActive) {
+		h.queueOrder.MoveToBack(stats.orderEntry)
 		return
 	}
-	for el := back.Prev(); el != nil; el = el.Prev() {
+	for el := back; el != nil; el = el.Prev() {
 		if el == stats.orderEntry {
-			return
+			continue
 		}
 		if !stats.lastActive.Before(el.Value.(*MatchmakingQueue).lastActive) {
 			h.queueOrder.MoveAfter(stats.orderEntry, el)

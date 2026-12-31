@@ -336,7 +336,7 @@ func summarize[T any](page adminPageData, records []T, times []time.Time, fields
 		for i := range shares {
 			share := &shares[i]
 			share.Width = 100 * float64(share.Count) / float64(shares[0].Count)
-			if breakdown.Measure != "" {
+			if measureField {
 				share.Measured = measure.describe(fieldNumbers[share.Value])
 			}
 			if !fieldSelected {
