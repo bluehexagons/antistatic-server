@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -605,6 +607,86 @@ func TestStrictTransportSecurity(t *testing.T) {
 		values := rec.Header().Values("Strict-Transport-Security")
 		if tc.want && (len(values) != 1 || values[0] != "max-age=31536000") || !tc.want && len(values) != 0 {
 			t.Errorf("%+v: HSTS = %q", tc, values)
+		}
+	}
+}
+
+func TestCleanURLPathMatchesPathClean(t *testing.T) {
+	for _, raw := range []string{
+		"", "/", "/health", "/api/v1/lobbies/ABC123", "/api/v1/lobbies/ABC123/",
+		"/api/v1//metrics/gameplay", "/api/v1/reports/../reports/crash",
+		"/admin", "/admin/", "/admin/.", "/admin/..", "/admin/%2e%2e/health",
+		"/.well-known/security.txt", "/a/b.", "/a/.hidden", "relative/path",
+	} {
+		want := path.Clean("/" + raw)
+		if got := cleanURLPath(raw); got != want {
+			t.Errorf("cleanURLPath(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestRateLimitKeyCanonicalizationAndAllowAddrParity(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"198.51.100.10", "198.51.100.10"},
+		{"::ffff:198.51.100.10", "198.51.100.10"},
+		{"::1", "::1"},
+		{"2001:db8:abcd:12ff::1", "2001:db8:abcd:1200::/56"},
+		{"2001:0db8:abcd:1200:0000::0001", "2001:db8:abcd:1200::/56"},
+		{"fe80::1%eth0", "fe80::1%eth0"},
+		{"not-an-ip", "not-an-ip"},
+	} {
+		if got := rateLimitKey(tc.in); got != tc.want {
+			t.Errorf("rateLimitKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	rl := newRateLimiter(1, 1, time.Minute)
+	defer rl.Stop()
+	if !rl.allow("::ffff:198.51.100.42") || rl.allow("198.51.100.42") {
+		t.Error("IPv4-mapped IPv6 and IPv4 must share a rate-limit bucket")
+	}
+	if !rl.allow("2001:db8:abcd:1200::1") || rl.allow("2001:db8:abcd:12ff::ffff") {
+		t.Error("IPv6 addresses in the same /56 must share a rate-limit bucket")
+	}
+}
+
+func TestASCIIValidatorsMatchOriginalPatterns(t *testing.T) {
+	idRe := regexp.MustCompile(`^[a-zA-Z0-9_\-\.]{1,64}$`)
+	tagRe := regexp.MustCompile(`^[A-Z0-9]{4,8}$`)
+	charRe := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _\-\.]{0,63}$`)
+	verRe := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,31}$`)
+
+	samples := []string{
+		"", "a", "A", "0", "-", "_", ".", " ", "/", "a b", " a", "a/b", "ABCD", "ABCD1234",
+		"ABCD12345", "abcd", "ABC!", "0.11.0", "0.11.0/r1", "antistatic-v1",
+		strings.Repeat("a", 32), strings.Repeat("a", 33),
+		strings.Repeat("a", 64), strings.Repeat("a", 65),
+		strings.Repeat("a", 128), strings.Repeat("a", 129),
+		"café", "bad\nline",
+	}
+	for _, s := range samples {
+		if got, want := validateLobbyKey(s), idRe.MatchString(s); got != want {
+			t.Errorf("validateLobbyKey(%q) = %v, want %v", s, got, want)
+		}
+		if got, want := validateMatchmakingTicket(s), idRe.MatchString(s); got != want {
+			t.Errorf("validateMatchmakingTicket(%q) = %v, want %v", s, got, want)
+		}
+		if got, want := validateMatchmakingQueue(s), idRe.MatchString(s); got != want {
+			t.Errorf("validateMatchmakingQueue(%q) = %v, want %v", s, got, want)
+		}
+		if got, want := validateMatchmakingTag(s), tagRe.MatchString(s); got != want {
+			t.Errorf("validateMatchmakingTag(%q) = %v, want %v", s, got, want)
+		}
+		if got, want := validateMatchmakingCharacter(s), charRe.MatchString(s); got != want {
+			t.Errorf("validateMatchmakingCharacter(%q) = %v, want %v", s, got, want)
+		}
+		if got, want := validateVersion(s), verRe.MatchString(s); got != want {
+			t.Errorf("validateVersion(%q) = %v, want %v", s, got, want)
+		}
+		if got, want := validatePeerVersion(s), validPeerVersion.MatchString(s); got != want {
+			t.Errorf("validatePeerVersion(%q) = %v, want %v", s, got, want)
 		}
 	}
 }

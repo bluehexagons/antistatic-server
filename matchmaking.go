@@ -1413,7 +1413,7 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if r.Method == http.MethodPut {
-		if !validatePeerPort(request.Port) || !validateMatchmakingCharacter(request.Metadata.Character) || !validPeerVersion.MatchString(request.PeerVersion) {
+		if !validatePeerPort(request.Port) || !validateMatchmakingCharacter(request.Metadata.Character) || !validatePeerVersion(request.PeerVersion) {
 			h.respondError(w, "Invalid matchmaking request", http.StatusBadRequest)
 			return
 		}
@@ -1506,7 +1506,7 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	w.Header()["Content-Type"] = headerJSON
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

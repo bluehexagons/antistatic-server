@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -25,6 +26,7 @@ const (
 	stunXorMappedAddrType   uint16 = 0x0020
 	stunIPv4Family          byte   = 0x01
 	stunIPv6Family          byte   = 0x02
+	stunMaxResponseLength          = stunHeaderLength + 4 + 20
 	stunMaxPacketLength            = 1500
 	stunRateLimitPerMinute         = 300
 	stunRateLimitBurst             = 120
@@ -72,8 +74,9 @@ func (s *stunServer) serve() {
 	// An extra byte distinguishes a complete maximum-sized datagram from an
 	// oversized datagram whose truncated prefix happens to be valid STUN.
 	buf := make([]byte, stunMaxPacketLength+1)
+	var respBuf [stunMaxResponseLength]byte
 	for {
-		n, raddr, err := s.conn.ReadFromUDP(buf)
+		n, raddr, err := s.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
@@ -84,64 +87,69 @@ func (s *stunServer) serve() {
 			continue
 		}
 		if n <= stunMaxPacketLength {
-			s.handlePacket(buf[:n], raddr)
+			s.handlePacketAddrPort(buf[:n], raddr, respBuf[:])
 		}
 	}
 }
 
-func (s *stunServer) handlePacket(b []byte, raddr *net.UDPAddr) {
+func validStunBindingRequest(b []byte) bool {
 	if len(b) < stunHeaderLength || len(b) > stunMaxPacketLength {
-		return
+		return false
 	}
 	if binary.BigEndian.Uint16(b[0:2]) != stunBindingRequestType {
-		return
+		return false
 	}
 	if binary.BigEndian.Uint32(b[4:8]) != stunMagicCookie {
-		return
+		return false
 	}
 	bodyLength := int(binary.BigEndian.Uint16(b[2:4]))
 	if bodyLength%4 != 0 || bodyLength != len(b)-stunHeaderLength {
-		return
+		return false
 	}
 	for offset := stunHeaderLength; offset < len(b); {
 		if len(b)-offset < 4 {
-			return
+			return false
 		}
 		length := int(binary.BigEndian.Uint16(b[offset+2 : offset+4]))
 		offset += 4 + (length+3)&^3
 		if offset > len(b) {
-			return
+			return false
 		}
 	}
-	if raddr == nil || raddr.IP == nil || (s.limiter != nil && !s.limiter.allow(raddr.IP.String())) {
+	return true
+}
+
+func (s *stunServer) handlePacketAddrPort(b []byte, raddr netip.AddrPort, respBuf []byte) {
+	if !validStunBindingRequest(b) {
+		return
+	}
+	if !raddr.IsValid() || (s.limiter != nil && !s.limiter.allowAddr(raddr.Addr())) {
 		return
 	}
 	txn := b[8:stunHeaderLength]
-	resp, ok := buildBindingSuccess(txn, raddr)
+	resp, ok := writeBindingSuccessAddrPort(respBuf, txn, raddr)
 	if !ok {
 		return
 	}
-	if _, err := s.conn.WriteToUDP(resp, raddr); err != nil {
+	if _, err := s.conn.WriteToUDPAddrPort(resp, raddr); err != nil {
 		slog.Debug("STUN write error", "error", err)
 	}
 }
 
-// buildBindingSuccess constructs a STUN Binding Success response containing a
-// single XOR-MAPPED-ADDRESS attribute that reflects raddr back to the caller
-// (per RFC 5389 §15.2).
-func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
-	if len(txn) != stunTransactionIDLength || raddr == nil || raddr.IP == nil ||
-		raddr.Port <= 0 || raddr.Port > 65535 || raddr.IP.IsUnspecified() || raddr.IP.IsMulticast() {
+// writeBindingSuccessAddrPort writes a STUN Binding Success response into dst,
+// returning the populated slice. dst must be at least stunMaxResponseLength bytes.
+func writeBindingSuccessAddrPort(dst []byte, txn []byte, raddr netip.AddrPort) ([]byte, bool) {
+	if len(txn) != stunTransactionIDLength || !raddr.IsValid() || raddr.Port() == 0 {
 		return nil, false
 	}
-	v4 := raddr.IP.To4()
+	addr := raddr.Addr().Unmap()
+	if !addr.IsValid() || addr.IsUnspecified() || addr.IsMulticast() {
+		return nil, false
+	}
+	isV4 := addr.Is4()
 	addrLen := 4
 	family := stunIPv4Family
-	if v4 == nil {
-		ip6 := raddr.IP.To16()
-		if ip6 == nil {
-			return nil, false
-		}
+	if !isV4 {
 		addrLen = 16
 		family = stunIPv6Family
 	}
@@ -149,7 +157,8 @@ func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
 	// Attribute body = 1 byte reserved + 1 byte family + 2 bytes XOR'd port +
 	// addrLen bytes XOR'd address.
 	attrBodyLen := 4 + addrLen
-	out := make([]byte, stunHeaderLength+4+attrBodyLen)
+	totalLen := stunHeaderLength + 4 + attrBodyLen
+	out := dst[:totalLen]
 
 	binary.BigEndian.PutUint16(out[0:2], stunBindingSuccessType)
 	binary.BigEndian.PutUint16(out[2:4], uint16(4+attrBodyLen))
@@ -162,14 +171,15 @@ func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
 	body := out[stunHeaderLength+4:]
 	body[0] = 0
 	body[1] = family
-	port := uint16(raddr.Port) ^ uint16(stunMagicCookie>>16)
+	port := raddr.Port() ^ uint16(stunMagicCookie>>16)
 	binary.BigEndian.PutUint16(body[2:4], port)
 
-	if v4 != nil {
-		v4u := binary.BigEndian.Uint32(v4) ^ stunMagicCookie
+	if isV4 {
+		v4 := addr.As4()
+		v4u := binary.BigEndian.Uint32(v4[:]) ^ stunMagicCookie
 		binary.BigEndian.PutUint32(body[4:8], v4u)
 	} else {
-		ip6 := raddr.IP.To16()
+		ip6 := addr.As16()
 		// First 4 bytes XOR with magic cookie, remaining 12 bytes XOR with
 		// the transaction ID.
 		body[4] = ip6[0] ^ byte((stunMagicCookie>>24)&0xff)
@@ -180,6 +190,27 @@ func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
 			body[8+i] = ip6[4+i] ^ txn[i]
 		}
 	}
+	return out, true
+}
+
+// buildBindingSuccess constructs a STUN Binding Success response containing a
+// single XOR-MAPPED-ADDRESS attribute that reflects raddr back to the caller
+// (per RFC 5389 §15.2).
+func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
+	if raddr == nil || raddr.IP == nil || raddr.Port <= 0 || raddr.Port > 65535 {
+		return nil, false
+	}
+	addr, ok := netip.AddrFromSlice(raddr.IP)
+	if !ok {
+		return nil, false
+	}
+	var buf [stunMaxResponseLength]byte
+	resp, ok := writeBindingSuccessAddrPort(buf[:], txn, netip.AddrPortFrom(addr, uint16(raddr.Port)))
+	if !ok {
+		return nil, false
+	}
+	out := make([]byte, len(resp))
+	copy(out, resp)
 	return out, true
 }
 

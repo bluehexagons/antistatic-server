@@ -29,7 +29,11 @@ const (
 const accountFailureLogInterval = time.Minute
 
 func secureAccountRequest(r *http.Request, clientIP string) bool {
-	return requestIsHTTPS(r) || net.ParseIP(clientIP).IsLoopback()
+	if requestIsHTTPS(r) {
+		return true
+	}
+	addr, ok := parseCanonicalAddr(clientIP)
+	return ok && addr.IsLoopback()
 }
 
 var (

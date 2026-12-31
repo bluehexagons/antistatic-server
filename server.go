@@ -574,20 +574,27 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" {
+	trimmed := strings.Trim(r.URL.Path, "/")
+	rest, ok := strings.CutPrefix(trimmed, "api/v1/")
+	if !ok {
 		h.respondError(w, "Invalid path", http.StatusNotFound)
 		return
 	}
+	resource, afterResource, hasAfterResource := strings.Cut(rest, "/")
+	if !hasAfterResource {
+		h.respondError(w, "Invalid path", http.StatusNotFound)
+		return
+	}
+	id, extra, hasExtra := strings.Cut(afterResource, "/")
 
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header()["Cache-Control"] = headerNoStore
 	switch {
-	case len(parts) == 4 && parts[2] == "lobbies":
+	case !hasExtra && resource == "lobbies":
 		nameRoute(w, apiPrefix+"/lobbies/{key}")
 		if h.allowMethods(w, r, http.MethodPut, http.MethodDelete) {
-			h.serveLobby(w, r, ip, parts[3])
+			h.serveLobby(w, r, ip, id)
 		}
-	case len(parts) == 4 && parts[2] == "matchmaking":
+	case !hasExtra && resource == "matchmaking":
 		// Long polls wait on purpose, so they need response times of their own.
 		if r.Method == http.MethodPut && parseLongPollWait(r) > 0 {
 			nameRoute(w, apiPrefix+"/matchmaking/{ticket}?wait")
@@ -595,12 +602,12 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			nameRoute(w, apiPrefix+"/matchmaking/{ticket}")
 		}
 		if h.allowMethods(w, r, http.MethodPut, http.MethodDelete) {
-			h.serveMatchmaking(w, r, ip, parts[3])
+			h.serveMatchmaking(w, r, ip, id)
 		}
-	case len(parts) == 5 && parts[2] == "matchmaking" && parts[4] == "outcome" && h.Config.Features.MatchmakingReports:
+	case hasExtra && resource == "matchmaking" && extra == "outcome" && h.Config.Features.MatchmakingReports:
 		nameRoute(w, apiPrefix+"/matchmaking/{ticket}/outcome")
 		if h.allowMethods(w, r, http.MethodPost) {
-			h.serveGameReport(w, r, parts[3])
+			h.serveGameReport(w, r, id)
 		}
 	default:
 		h.respondError(w, "Invalid path", http.StatusNotFound)
@@ -690,7 +697,7 @@ func (h *lobbyHandler) serveLobby(w http.ResponseWriter, r *http.Request, ip, ke
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header()["Content-Type"] = headerJSONUTF8
 	_ = json.NewEncoder(w).Encode(response)
 }
 

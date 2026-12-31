@@ -1,9 +1,8 @@
 package main
 
 import (
-	"net"
+	"net/netip"
 	"slices"
-	"strconv"
 	"time"
 )
 
@@ -125,11 +124,11 @@ func (m *Member) View(requesterIP string) MemberView {
 // unparseable inputs. IPv4-mapped IPv6 ("::ffff:1.2.3.4") is reported as
 // IPv4 since the server canonicalizes those before storage.
 func ipFamily(ip string) int {
-	parsed := net.ParseIP(ip)
-	if parsed == nil {
+	addr, ok := parseCanonicalAddr(ip)
+	if !ok {
 		return 0
 	}
-	if parsed.To4() != nil {
+	if addr.Is4() {
 		return 4
 	}
 	return 6
@@ -144,24 +143,27 @@ func sanitizeLocalIPs(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
+	out := make([]string, 0, min(len(in), maxLocalIPsPerMember))
 	for _, raw := range in {
 		if len(raw) == 0 || len(raw) > maxLocalIPLength {
 			continue
 		}
-		parsed := net.ParseIP(raw)
-		if parsed == nil {
+		addr, err := netip.ParseAddr(raw)
+		if err != nil || addr.Zone() != "" {
 			continue
 		}
-		if !isLocalScopeIP(parsed) {
+		isV4 := addr.Is4()
+		addr = addr.Unmap()
+		if !isLocalScopeAddr(addr) {
 			continue
 		}
-		canonical := parsed.String()
-		if _, dup := seen[canonical]; dup {
+		canonical := raw
+		if !isV4 {
+			canonical = addr.String()
+		}
+		if slices.Contains(out, canonical) {
 			continue
 		}
-		seen[canonical] = struct{}{}
 		out = append(out, canonical)
 		if len(out) >= maxLocalIPsPerMember {
 			break
@@ -177,35 +179,32 @@ func sanitizeLocalEndpoints(in []Endpoint, localIPs []string) []Endpoint {
 	if len(in) == 0 {
 		return nil
 	}
-	allowed := make(map[string]struct{}, len(localIPs))
-	for _, ip := range localIPs {
-		allowed[ip] = struct{}{}
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]Endpoint, 0, len(in))
+	out := make([]Endpoint, 0, min(len(in), maxLocalIPsPerMember))
 	for _, raw := range in {
 		if !validatePeerPort(raw.Port) || len(raw.IP) == 0 || len(raw.IP) > maxLocalIPLength {
 			continue
 		}
-		parsed := net.ParseIP(raw.IP)
-		if parsed == nil {
+		addr, err := netip.ParseAddr(raw.IP)
+		if err != nil || addr.Zone() != "" {
 			continue
 		}
-		if !isLocalScopeIP(parsed) {
+		isV4 := addr.Is4()
+		addr = addr.Unmap()
+		if !isLocalScopeAddr(addr) {
 			continue
 		}
-		canonical := parsed.String()
-		if !parsed.IsLoopback() {
-			if _, ok := allowed[canonical]; !ok {
-				continue
-			}
+		canonical := raw.IP
+		if !isV4 {
+			canonical = addr.String()
 		}
-		key := canonical + ":" + strconv.Itoa(raw.Port)
-		if _, dup := seen[key]; dup {
+		if !addr.IsLoopback() && !slices.Contains(localIPs, canonical) {
 			continue
 		}
-		seen[key] = struct{}{}
-		out = append(out, Endpoint{IP: canonical, Port: raw.Port})
+		ep := Endpoint{IP: canonical, Port: raw.Port}
+		if slices.Contains(out, ep) {
+			continue
+		}
+		out = append(out, ep)
 		if len(out) >= maxLocalIPsPerMember {
 			break
 		}
@@ -216,14 +215,8 @@ func sanitizeLocalEndpoints(in []Endpoint, localIPs []string) []Endpoint {
 	return out
 }
 
-// isLocalScopeIP reports whether ip is in a non-globally-routable range that
+// isLocalScopeAddr reports whether addr is in a non-globally-routable range that
 // is meaningful to advertise to same-NAT peers for hole-punching fallback.
-func isLocalScopeIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
-		return true
-	}
-	return false
+func isLocalScopeAddr(addr netip.Addr) bool {
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }

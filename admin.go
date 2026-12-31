@@ -127,11 +127,11 @@ func newAdminHandler(config applicationConfig, lobby *lobbyHandler) http.Handler
 }
 
 func adminHeaders(h http.Header) {
-	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Cross-Origin-Resource-Policy", "same-origin")
-	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	h["Cache-Control"] = headerNoStore
+	h["Referrer-Policy"] = headerNoReferrer
+	h["Cross-Origin-Resource-Policy"] = headerCORPSameOrigin
+	h["Cross-Origin-Opener-Policy"] = headerCOOPSameOrigin
+	h["Content-Security-Policy"] = headerCSPAdmin
 }
 
 func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {

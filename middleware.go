@@ -9,8 +9,10 @@ import (
 	"hash/maphash"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +28,28 @@ const maxRateLimitClientsPerShard = maxRateLimitClients / rateLimiterShardCount
 const maxRequestBytes = 10 << 10
 const maxHeaderBytes = 32 << 10
 
-var trustedProxyRanges []*net.IPNet
+var trustedProxyRanges []netip.Prefix
+
+var (
+	headerCORSOrigin       = []string{"*"}
+	headerCORSMethods      = []string{"GET, HEAD, PUT, POST, DELETE, OPTIONS"}
+	headerCORSAllowHeaders = []string{"Authorization, Content-Type, X-Request-ID"}
+	headerCORSExpose       = []string{"Retry-After, X-Request-ID"}
+	headerCORSMaxAge       = []string{"3600"}
+	headerHSTS             = []string{"max-age=31536000"}
+	headerNoSniff          = []string{"nosniff"}
+	headerFrameDeny        = []string{"DENY"}
+	headerNoReferrer       = []string{"no-referrer"}
+	headerNoIndex          = []string{"noindex, nofollow"}
+	headerNoStore          = []string{"no-store"}
+	headerCSPLanding       = []string{"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"}
+	headerCSPDefault       = []string{"default-src 'none'"}
+	headerCORPSameOrigin   = []string{"same-origin"}
+	headerCOOPSameOrigin   = []string{"same-origin"}
+	headerCSPAdmin         = []string{"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}
+	headerJSONUTF8         = []string{"application/json; charset=utf-8"}
+	headerJSON             = []string{"application/json"}
+)
 
 // newHTTPHandler wraps the application in the middleware shared by every
 // listener that serves it. Headers go outside the limiter so its rejections
@@ -47,20 +70,25 @@ func newHTTPHandler(app http.Handler, limiter *rateLimiter, traffic *httpTraffic
 }
 
 func generateRequestID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
-	return hex.EncodeToString(b)
+	var dst [16]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
 }
 
 func requestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestID := r.Header.Get("X-Request-ID")
+		var requestID string
+		if values := r.Header["X-Request-Id"]; len(values) > 0 {
+			requestID = values[0]
+		}
 		if !validRequestID(requestID) {
 			requestID = generateRequestID()
 		}
-		w.Header().Set("X-Request-ID", requestID)
+		w.Header()["X-Request-Id"] = []string{requestID}
 		ctx := context.WithValue(r.Context(), requestIDKey, requestID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -94,9 +122,11 @@ func getRequestID(r *http.Request) string {
 
 func requestIsHTTPS(r *http.Request) bool {
 	// With a trusted proxy, TLS on this hop says nothing about the client hop.
-	if trustProxy && isTrustedProxy(remoteIP(r)) {
-		forwarded := r.Header.Values("X-Forwarded-Proto")
-		return len(forwarded) == 1 && strings.EqualFold(strings.TrimSpace(forwarded[0]), "https")
+	if trustProxy {
+		if remote, _, ok := remoteAddr(r); ok && isTrustedProxyAddr(remote) {
+			forwarded := r.Header["X-Forwarded-Proto"]
+			return len(forwarded) == 1 && strings.EqualFold(strings.TrimSpace(forwarded[0]), "https")
+		}
 	}
 	return r.TLS != nil
 }
@@ -105,40 +135,56 @@ func isAdminPath(p string) bool {
 	return p == "/admin" || strings.HasPrefix(p, "/admin/")
 }
 
+func cleanURLPath(p string) string {
+	if len(p) == 0 || p[0] != '/' {
+		return path.Clean("/" + p)
+	}
+	if p == "/" {
+		return "/"
+	}
+	if p[len(p)-1] == '/' {
+		return path.Clean(p)
+	}
+	for i := 1; i < len(p); i++ {
+		if p[i-1] == '/' && (p[i] == '/' || p[i] == '.') {
+			return path.Clean(p)
+		}
+	}
+	return p
+}
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cleanPath := path.Clean("/" + r.URL.Path)
+		cleanPath := cleanURLPath(r.URL.Path)
 		// ServeMux unescapes individual segments. A decoded dot or slash
 		// inside one can make path.Clean lose the admin prefix.
 		adminRequest := isAdminPath(r.URL.Path) || isAdminPath(cleanPath)
 		ingestionRequest := isIngestionPath(cleanPath)
+		h := w.Header()
 		if !adminRequest && !ingestionRequest {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE, OPTIONS")
-			w.Header().Set(
-				"Access-Control-Allow-Headers",
-				"Authorization, Content-Type, X-Request-ID",
-			)
-			w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
-			w.Header().Set("Access-Control-Max-Age", "3600")
+			h["Access-Control-Allow-Origin"] = headerCORSOrigin
+			h["Access-Control-Allow-Methods"] = headerCORSMethods
+			h["Access-Control-Allow-Headers"] = headerCORSAllowHeaders
+			h["Access-Control-Expose-Headers"] = headerCORSExpose
+			h["Access-Control-Max-Age"] = headerCORSMaxAge
 		}
 		// A server operator may not control other hosts below this one.
 		if requestIsHTTPS(r) {
-			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+			h["Strict-Transport-Security"] = headerHSTS
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		h["X-Content-Type-Options"] = headerNoSniff
+		h["X-Frame-Options"] = headerFrameDeny
+		h["Referrer-Policy"] = headerNoReferrer
+		h["X-Robots-Tag"] = headerNoIndex
 		if adminRequest {
-			adminHeaders(w.Header())
+			adminHeaders(h)
 		} else if cleanPath == "/" {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+			h["Content-Security-Policy"] = headerCSPLanding
 		} else {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'")
+			h["Content-Security-Policy"] = headerCSPDefault
 		}
 
-		if r.Method == "OPTIONS" && !adminRequest && !ingestionRequest {
+		if r.Method == http.MethodOptions && !adminRequest && !ingestionRequest {
 			nameRoute(w, routePreflight)
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -158,13 +204,16 @@ func methodAllowed(w http.ResponseWriter, r *http.Request, methods ...string) bo
 	return false
 }
 
-func isIngestionPath(path string) bool {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) != 4 || parts[0] != "api" || parts[1] != "v1" {
+func isIngestionPath(p string) bool {
+	switch p {
+	case apiPrefix + "/reports/crash",
+		apiPrefix + "/reports/feedback",
+		apiPrefix + "/metrics/gameplay",
+		apiPrefix + "/metrics/performance":
+		return true
+	default:
 		return false
 	}
-	return (parts[2] == "reports" && (parts[3] == "crash" || parts[3] == "feedback")) ||
-		(parts[2] == "metrics" && (parts[3] == "gameplay" || parts[3] == "performance"))
 }
 
 func withTimeout(timeout time.Duration) func(http.Handler) http.Handler {
@@ -178,15 +227,16 @@ func withTimeout(timeout time.Duration) func(http.Handler) http.Handler {
 }
 
 type rateLimiter struct {
-	shards    [rateLimiterShardCount]rateLimiterShard
-	seed      maphash.Seed
-	rate      float64
-	burst     float64
-	interval  time.Duration
-	metrics   *serverMetrics
-	stop      chan struct{}
-	stopOnce  sync.Once
-	cleanupWG sync.WaitGroup
+	shards        [rateLimiterShardCount]rateLimiterShard
+	seed          maphash.Seed
+	rate          float64
+	burst         float64
+	ratePerSecond float64
+	interval      time.Duration
+	metrics       *serverMetrics
+	stop          chan struct{}
+	stopOnce      sync.Once
+	cleanupWG     sync.WaitGroup
 }
 
 type rateLimiterShard struct {
@@ -201,11 +251,12 @@ type bucket struct {
 
 func newRateLimiter(rate, burst int, interval time.Duration) *rateLimiter {
 	rl := &rateLimiter{
-		seed:     maphash.MakeSeed(),
-		rate:     float64(rate),
-		burst:    float64(burst),
-		interval: interval,
-		stop:     make(chan struct{}),
+		seed:          maphash.MakeSeed(),
+		rate:          float64(rate),
+		burst:         float64(burst),
+		ratePerSecond: float64(rate) / interval.Seconds(),
+		interval:      interval,
+		stop:          make(chan struct{}),
 	}
 	for i := range rl.shards {
 		rl.shards[i].clients = make(map[string]*bucket)
@@ -256,7 +307,7 @@ func (rl *rateLimiter) evictRefilledLocked(shard *rateLimiterShard, now time.Tim
 
 // available is the number of tokens a bucket has recovered to by now.
 func (rl *rateLimiter) available(b *bucket, now time.Time) float64 {
-	refill := now.Sub(b.lastSeen).Seconds() * rl.rate / rl.interval.Seconds()
+	refill := now.Sub(b.lastSeen).Seconds() * rl.ratePerSecond
 	return min(rl.burst, b.tokens+refill)
 }
 
@@ -266,26 +317,80 @@ func (rl *rateLimiter) available(b *bucket, now time.Time) float64 {
 // enough to hold every tag lease and lobby on the server.
 const ipv6ClientPrefix = 56
 
+func parseCanonicalAddr(ip string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func rateLimitKeyAppend(dst []byte, addr netip.Addr) []byte {
+	addr = addr.Unmap()
+	if addr.Is4() || addr.IsLoopback() {
+		return addr.AppendTo(dst)
+	}
+	return netip.PrefixFrom(addr, ipv6ClientPrefix).Masked().AppendTo(dst)
+}
+
 // rateLimitKey canonicalizes IPv4/IPv4-mapped addresses and aggregates
 // non-loopback IPv6 addresses to their client prefix so one allocation cannot
 // fan out across unlimited rate-limit buckets or shard slots.
 func rateLimitKey(ip string) string {
-	parsed := net.ParseIP(ip)
-	if parsed == nil {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Zone() != "" {
 		return ip
 	}
-	if v4 := parsed.To4(); v4 != nil {
-		return v4.String()
+	if addr.Is4() {
+		return ip
 	}
-	if parsed.IsLoopback() {
-		return parsed.String()
+	addr = addr.Unmap()
+	if addr.Is4() || addr.IsLoopback() {
+		return addr.String()
 	}
-	return fmt.Sprintf("%s/%d", parsed.Mask(net.CIDRMask(ipv6ClientPrefix, 128)), ipv6ClientPrefix)
+	var buf [48]byte
+	return string(netip.PrefixFrom(addr, ipv6ClientPrefix).Masked().AppendTo(buf[:0]))
 }
 
 // allow spends one of an address's tokens.
 func (rl *rateLimiter) allow(ip string) bool {
-	return rl.allowKey(rateLimitKey(ip))
+	if addr, ok := parseCanonicalAddr(ip); ok {
+		return rl.allowAddr(addr)
+	}
+	return rl.allowKey(ip)
+}
+
+func (rl *rateLimiter) allowAddr(addr netip.Addr) bool {
+	var buf [48]byte
+	key := rateLimitKeyAppend(buf[:0], addr)
+	shard := &rl.shards[maphash.Bytes(rl.seed, key)%rateLimiterShardCount]
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+
+	now := time.Now()
+	b, exists := shard.clients[string(key)]
+	if !exists {
+		if len(shard.clients) >= maxRateLimitClientsPerShard {
+			rl.evictRefilledLocked(shard, now)
+			if len(shard.clients) >= maxRateLimitClientsPerShard {
+				return false
+			}
+		}
+		shard.clients[string(key)] = &bucket{
+			tokens:   rl.burst - 1,
+			lastSeen: now,
+		}
+		return true
+	}
+
+	b.tokens = rl.available(b, now)
+	b.lastSeen = now
+
+	if b.tokens >= 1 {
+		b.tokens--
+		return true
+	}
+	return false
 }
 
 // allowKey spends one token from a caller-defined bucket. A key that covers an
@@ -328,17 +433,17 @@ func (rl *rateLimiter) shard(key string) *rateLimiterShard {
 
 func (rl *rateLimiter) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := getClientIP(r)
+		addr, _, ok := getClientAddr(r)
 		// Local health monitors connect directly, without a forwarded identity.
 		// Keep this exception out of getClientIP so application endpoints never
 		// treat a proxy's address as the identity of one of its clients.
-		if ip == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/health" &&
-			len(r.Header.Values("X-Forwarded-For")) == 0 && len(r.Header.Values("X-Real-IP")) == 0 {
-			if remote := net.ParseIP(remoteIP(r)); remote != nil && remote.IsLoopback() {
-				ip = remote.String()
+		if !ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/health" &&
+			len(r.Header["X-Forwarded-For"]) == 0 && len(r.Header["X-Real-Ip"]) == 0 {
+			if remote, _, remoteOK := remoteAddr(r); remoteOK && remote.IsLoopback() {
+				addr, ok = remote, true
 			}
 		}
-		if ip == "" {
+		if !ok {
 			nameRoute(w, routeRejected)
 			if rl.metrics != nil {
 				rl.metrics.recordHTTPError("Unable to determine client IP", http.StatusBadRequest)
@@ -346,7 +451,7 @@ func (rl *rateLimiter) middleware(next http.Handler) http.Handler {
 			http.Error(w, "Unable to determine client IP", http.StatusBadRequest)
 			return
 		}
-		if !rl.allow(ip) {
+		if !rl.allowAddr(addr) {
 			nameRoute(w, routeRejected)
 			if rl.metrics != nil {
 				rl.metrics.recordHTTPError("Rate limit exceeded", http.StatusTooManyRequests)
@@ -365,17 +470,20 @@ func setTrustedProxyCIDRs(value string) error {
 	}
 
 	parts := strings.Split(value, ",")
-	ranges := make([]*net.IPNet, 0, len(parts))
+	ranges := make([]netip.Prefix, 0, len(parts))
 	for _, part := range parts {
 		cidr := strings.TrimSpace(part)
 		if cidr == "" {
 			continue
 		}
-		_, network, err := net.ParseCIDR(cidr)
+		prefix, err := netip.ParsePrefix(cidr)
 		if err != nil {
 			return fmt.Errorf("parse trusted proxy CIDR %q: %w", cidr, err)
 		}
-		ranges = append(ranges, network)
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		ranges = append(ranges, prefix.Masked())
 	}
 
 	if len(ranges) == 0 {
@@ -386,81 +494,114 @@ func setTrustedProxyCIDRs(value string) error {
 	return nil
 }
 
-func remoteIP(r *http.Request) string {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+func remoteAddr(r *http.Request) (netip.Addr, string, bool) {
+	raw := r.RemoteAddr
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		addr := ap.Addr()
+		if addr.Zone() != "" {
+			return netip.Addr{}, "", false
+		}
+		if addr.Is4() {
+			if host, _, ok := strings.Cut(raw, ":"); ok {
+				return addr, host, true
+			}
+		}
+		return addr.Unmap(), "", true
+	}
+	host, _, err := net.SplitHostPort(raw)
 	if err != nil {
-		ip = r.RemoteAddr
+		host = raw
 	}
-	if parsed := net.ParseIP(ip); parsed != nil {
-		return parsed.String()
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, "", false
 	}
-	return ""
+	if addr.Is4() {
+		return addr, host, true
+	}
+	return addr.Unmap(), "", true
 }
 
-func isTrustedProxy(ip string) bool {
-	if len(trustedProxyRanges) == 0 {
-		return false
+func remoteIP(r *http.Request) string {
+	addr, canonical, ok := remoteAddr(r)
+	if !ok {
+		return ""
 	}
-
-	parsed := net.ParseIP(ip)
-	if parsed == nil {
-		return false
+	if canonical != "" {
+		return canonical
 	}
+	return addr.String()
+}
 
+func isTrustedProxyAddr(addr netip.Addr) bool {
 	for _, network := range trustedProxyRanges {
-		if network.Contains(parsed) {
+		if network.Contains(addr) {
 			return true
 		}
 	}
 	return false
 }
 
-func getClientIP(r *http.Request) string {
-	remote := remoteIP(r)
-	if remote == "" {
-		return ""
+func getClientAddr(r *http.Request) (netip.Addr, string, bool) {
+	remote, remoteCanonical, ok := remoteAddr(r)
+	if !ok {
+		return netip.Addr{}, "", false
 	}
 
-	if trustProxy && isTrustedProxy(remote) {
-		forwardedValues := r.Header.Values("X-Forwarded-For")
-		realValues := r.Header.Values("X-Real-IP")
-		forwarded := forwardedClientIP(forwardedValues)
-		real := forwardedClientIP(realValues)
-		if (len(forwardedValues) > 0 && forwarded == "") || (len(realValues) > 0 && real == "") {
-			return ""
+	if trustProxy && isTrustedProxyAddr(remote) {
+		forwardedValues := r.Header["X-Forwarded-For"]
+		realValues := r.Header["X-Real-Ip"]
+		forwarded, forwardedCanonical, forwardedOK := forwardedClientAddr(forwardedValues)
+		real, realCanonical, realOK := forwardedClientAddr(realValues)
+		if (len(forwardedValues) > 0 && !forwardedOK) || (len(realValues) > 0 && !realOK) {
+			return netip.Addr{}, "", false
 		}
-		if forwarded != "" && real != "" && real != forwarded {
-			return ""
+		if forwardedOK && realOK && real != forwarded {
+			return netip.Addr{}, "", false
 		}
-		if forwarded != "" {
-			return forwarded
+		if forwardedOK {
+			return forwarded, forwardedCanonical, true
 		}
-		if real != "" {
-			return real
+		if realOK {
+			return real, realCanonical, true
 		}
 
 		// The proxy address is not a client identity. Falling back to it would
 		// group unrelated users into the same rate-limit and private-endpoint
 		// visibility cohort.
-		return ""
+		return netip.Addr{}, "", false
 	}
 
-	return remote
+	return remote, remoteCanonical, true
 }
 
-func forwardedClientIP(values []string) string {
-	if len(values) != 1 {
+func getClientIP(r *http.Request) string {
+	addr, canonical, ok := getClientAddr(r)
+	if !ok {
 		return ""
+	}
+	if canonical != "" {
+		return canonical
+	}
+	return addr.String()
+}
+
+func forwardedClientAddr(values []string) (netip.Addr, string, bool) {
+	if len(values) != 1 {
+		return netip.Addr{}, "", false
 	}
 	value := strings.TrimSpace(values[0])
-	if value == "" || strings.Contains(value, ",") {
-		return ""
+	if value == "" || strings.IndexByte(value, ',') >= 0 {
+		return netip.Addr{}, "", false
 	}
-	parsed := net.ParseIP(value)
-	if parsed == nil {
-		return ""
+	addr, err := netip.ParseAddr(value)
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, "", false
 	}
-	return parsed.String()
+	if addr.Is4() {
+		return addr, value, true
+	}
+	return addr.Unmap(), "", true
 }
 
 func maxBytes(n int64) func(http.Handler) http.Handler {

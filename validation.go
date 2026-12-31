@@ -1,32 +1,60 @@
 package main
 
-import "regexp"
+func isASCIIAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
 
-var validLobbyKey = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]{1,64}$`)
-var validMatchmakingTicket = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]{1,64}$`)
-var validMatchmakingQueue = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]{1,64}$`)
-var validMatchmakingTag = regexp.MustCompile(`^[A-Z0-9]{4,8}$`)
-var validMatchmakingCharacter = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _\-\.]{0,63}$`)
-var validVersion = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,31}$`)
+func isIdentifierByte(c byte) bool {
+	return isASCIIAlphaNum(c) || c == '_' || c == '-' || c == '.'
+}
+
+func validateIdentifier64(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := range len(s) {
+		if !isIdentifierByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 func validateLobbyKey(key string) bool {
-	return validLobbyKey.MatchString(key)
+	return validateIdentifier64(key)
 }
 
 func validateMatchmakingTicket(ticket string) bool {
-	return validMatchmakingTicket.MatchString(ticket)
+	return validateIdentifier64(ticket)
 }
 
 func validateMatchmakingQueue(queue string) bool {
-	return validMatchmakingQueue.MatchString(queue)
+	return validateIdentifier64(queue)
 }
 
 func validateMatchmakingTag(tag string) bool {
-	return validMatchmakingTag.MatchString(tag)
+	if len(tag) < 4 || len(tag) > 8 {
+		return false
+	}
+	for i := range len(tag) {
+		c := tag[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateVersion(version string) bool {
-	return validVersion.MatchString(version)
+	if len(version) == 0 || len(version) > 32 || !isASCIIAlphaNum(version[0]) {
+		return false
+	}
+	for i := 1; i < len(version); i++ {
+		if !isIdentifierByte(version[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func validatePort(port int) bool {

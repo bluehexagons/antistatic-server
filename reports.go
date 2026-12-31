@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"mime"
-	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -118,9 +117,12 @@ func (request performanceRequest) valid() bool {
 }
 
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, destination any) int {
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		return http.StatusUnsupportedMediaType
+	contentType := r.Header.Get("Content-Type")
+	if contentType != "application/json" {
+		mediaType, _, err := mime.ParseMediaType(contentType)
+		if err != nil || mediaType != "application/json" {
+			return http.StatusUnsupportedMediaType
+		}
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -163,16 +165,25 @@ type reportAPI struct {
 }
 
 func (api reportAPI) validateRequest(w http.ResponseWriter, r *http.Request) bool {
+	clientAddr, _, clientOK := getClientAddr(r)
 	if !requestIsHTTPS(r) {
-		clientIP := net.ParseIP(getClientIP(r))
-		if clientIP == nil || !clientIP.IsLoopback() {
+		if !clientOK || !clientAddr.IsLoopback() {
 			writeIngestError(w, http.StatusUpgradeRequired)
 			return false
 		}
 	}
-	if api.limiter != nil && !api.limiter.allowKey(rateLimitKey(getClientIP(r))+"|"+r.URL.Path) {
-		writeIngestError(w, http.StatusTooManyRequests)
-		return false
+	if api.limiter != nil {
+		var key string
+		if clientOK {
+			var buf [48]byte
+			key = string(rateLimitKeyAppend(buf[:0], clientAddr)) + "|" + r.URL.Path
+		} else {
+			key = "|" + r.URL.Path
+		}
+		if !api.limiter.allowKey(key) {
+			writeIngestError(w, http.StatusTooManyRequests)
+			return false
+		}
 	}
 	if api.store == nil {
 		writeIngestError(w, http.StatusServiceUnavailable)

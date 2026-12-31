@@ -14,11 +14,33 @@ type matchmakingMetadata struct {
 }
 
 func validateMatchmakingCharacter(character string) bool {
-	return validMatchmakingCharacter.MatchString(character)
+	if len(character) == 0 || len(character) > 64 || !isASCIIAlphaNum(character[0]) {
+		return false
+	}
+	for i := 1; i < len(character); i++ {
+		c := character[i]
+		if !isIdentifierByte(c) && c != ' ' {
+			return false
+		}
+	}
+	return true
 }
 
 // An omitted revision belongs to the legacy pool for that package version.
 var validPeerVersion = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,128}$`)
+
+func validatePeerVersion(version string) bool {
+	if len(version) > 128 {
+		return false
+	}
+	for i := range len(version) {
+		c := version[i]
+		if !isIdentifierByte(c) && c != '/' {
+			return false
+		}
+	}
+	return true
+}
 
 // Only introductions and queue statistics are partitioned. Ticket ownership,
 // replay protection and friendly code leases survive a change of game build.
