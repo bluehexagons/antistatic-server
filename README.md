@@ -981,11 +981,14 @@ Play and a Match by Code match, using made-up clients that cannot meet real
 players. `--current` fails unless the servers run this checkout's commit, so pull
 the deployed branch first.
 
-The [Deployment workflow](.github/workflows/deployment.yml) runs the same check
-every hour, and GitHub emails whoever last changed its schedule when it fails. After a
-failure it repeats the lobby and match tests until they pass. It also fails 30 days
-before `security.txt` expires; any deployment renews it. GitHub pauses scheduled
-workflows after 60 days without a commit.
+The [Deployment workflow](.github/workflows/deployment.yml) runs the check from
+GitHub's network, with the lobby and match tests every time. Start it with
+`gh workflow run deployment.yml`. The repository's Actions policy allows only
+pushes and manual runs, so nothing checks the servers between upgrades unless
+you run one of these.
+
+The check fails 30 days before `security.txt` expires; any deployment renews it.
+After a failed check, add `--exercise` to repeat the lobby and match tests.
 
 Back up the reports on a schedule instead of before each upgrade. This is saved
 with the setup, so it is only needed once:

@@ -20,8 +20,8 @@ the host default; `basaltw node install` installs a missing pin.
 - `./scripts/check.sh`: run the complete local/release verification gate.
 - `go test ./...`: run the narrow Go test loop.
 - `npm run check`: validate the generated protocol package only.
-- `npm run check:deployment`: check the official servers from outside. The
-  Deployment workflow runs it every hour.
+- `npm run check:deployment`: check the official servers from outside, such
+  as after an upgrade. The Deployment workflow runs it from GitHub on request.
 - `npm run generate`: regenerate declarations after an intentional OpenAPI
   contract change.
 
