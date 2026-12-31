@@ -1,9 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,37 +24,81 @@ type eventsResponse struct {
 	Events []recurringQueueEvent `json:"events"`
 }
 
-func eventStartOnDate(def QueueEventConfig, date time.Time) time.Time {
-	return time.Date(date.Year(), date.Month(), date.Day(), def.StartHourUTC, def.StartMinuteUTC, 0, 0, time.UTC)
+var emptyRecurringEvents = []recurringQueueEvent{}
+
+type cachedRecurringEvents struct {
+	defs       []QueueEventConfig
+	validFrom  time.Time
+	validUntil time.Time
+	events     []recurringQueueEvent
+}
+
+// eventsCache reuses computed recurring-event slices until the next scheduled
+// start or end boundary, avoiding per-request date arithmetic and allocations.
+type eventsCache struct {
+	entry atomic.Pointer[cachedRecurringEvents]
+}
+
+func (c *eventsCache) get(defs []QueueEventConfig, now time.Time) []recurringQueueEvent {
+	if len(defs) == 0 {
+		return emptyRecurringEvents
+	}
+	if cached := c.entry.Load(); cached != nil &&
+		len(cached.defs) == len(defs) &&
+		&cached.defs[0] == &defs[0] &&
+		!now.Before(cached.validFrom) &&
+		now.Before(cached.validUntil) {
+		return cached.events
+	}
+	events := recurringQueueEvents(defs, now)
+	var validUntil time.Time
+	for _, event := range events {
+		change := event.StartsAtUTC
+		if event.Active {
+			change = event.EndsAtUTC
+		}
+		if validUntil.IsZero() || change.Before(validUntil) {
+			validUntil = change
+		}
+	}
+	c.entry.Store(&cachedRecurringEvents{
+		defs:       defs,
+		validFrom:  now,
+		validUntil: validUntil,
+		events:     events,
+	})
+	return events
 }
 
 func nextRecurringEvent(def QueueEventConfig, now time.Time) recurringQueueEvent {
 	now = now.UTC()
 	date := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	duration := def.Duration.Duration()
-	var start time.Time
+	startOffset := time.Duration(def.StartHourUTC)*time.Hour + time.Duration(def.StartMinuteUTC)*time.Minute
+	todayDay := int(date.Weekday())
+	targetDay := int(def.Weekday.Weekday())
+
 	// A recurring event may start late on the previous UTC day and remain
-	// active after midnight. Durations are capped at 24 hours, so looking back
-	// one day is sufficient before searching for the next occurrence.
-	for offset := -1; offset <= 7; offset++ {
-		candidateDate := date.AddDate(0, 0, offset)
-		if candidateDate.Weekday() != def.Weekday.Weekday() {
-			continue
-		}
-		candidate := eventStartOnDate(def, candidateDate)
-		end := candidate.Add(duration)
-		if (now.Equal(candidate) || now.After(candidate)) && now.Before(end) {
+	// active after midnight. Durations are capped at 24 hours, so checking
+	// yesterday (when its weekday matches) before today/next week is exact.
+	var start time.Time
+	if (todayDay+6)%7 == targetDay {
+		candidate := date.Add(-24*time.Hour + startOffset)
+		if !now.Before(candidate) && now.Before(candidate.Add(duration)) {
 			start = candidate
-			break
+		} else {
+			start = candidate.Add(7 * 24 * time.Hour)
 		}
-		if candidate.After(now) {
+	} else {
+		daysAhead := (targetDay - todayDay + 7) % 7
+		candidate := date.Add(time.Duration(daysAhead)*24*time.Hour + startOffset)
+		if daysAhead == 0 && !now.Before(candidate.Add(duration)) {
+			start = candidate.Add(7 * 24 * time.Hour)
+		} else {
 			start = candidate
-			break
 		}
 	}
-	if start.IsZero() {
-		start = eventStartOnDate(def, date.AddDate(0, 0, 7))
-	}
+	end := start.Add(duration)
 	return recurringQueueEvent{
 		ID:              def.ID,
 		Name:            def.Name,
@@ -63,27 +107,28 @@ func nextRecurringEvent(def QueueEventConfig, now time.Time) recurringQueueEvent
 		StartHourUTC:    def.StartHourUTC,
 		StartMinuteUTC:  def.StartMinuteUTC,
 		DurationMinutes: int(duration / time.Minute),
-		Active:          !now.Before(start) && now.Before(start.Add(duration)),
+		Active:          !now.Before(start) && now.Before(end),
 		StartsAtUTC:     start,
-		EndsAtUTC:       start.Add(duration),
+		EndsAtUTC:       end,
 	}
 }
 
 func recurringQueueEvents(definitions []QueueEventConfig, now time.Time) []recurringQueueEvent {
-	events := make([]recurringQueueEvent, 0, len(definitions))
-	for _, def := range definitions {
-		events = append(events, nextRecurringEvent(def, now))
+	events := make([]recurringQueueEvent, len(definitions))
+	for i, def := range definitions {
+		events[i] = nextRecurringEvent(def, now)
 	}
 	return events
 }
 
 func eventsHandler(definitions []QueueEventConfig) http.HandlerFunc {
+	var cache eventsCache
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !publicReadMethod(w, r) {
 			return
 		}
 		now := time.Now()
-		events := recurringQueueEvents(definitions, now)
+		events := cache.get(definitions, now)
 		// Never cache the active flag across a start or end boundary.
 		maxAge := 5 * time.Minute
 		for _, event := range events {
@@ -94,7 +139,6 @@ func eventsHandler(definitions []QueueEventConfig) http.HandlerFunc {
 			maxAge = min(maxAge, change.Sub(now))
 		}
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", max(0, maxAge/time.Second)))
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(eventsResponse{Events: events})
+		_ = writeJSONResponse(w, http.StatusOK, headerJSONUTF8, eventsResponse{Events: events}, false)
 	}
 }

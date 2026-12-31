@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -163,6 +162,8 @@ type Match struct {
 }
 
 type MatchmakingQueue struct {
+	pool                  matchmakingPool
+	orderEntry            *list.Element
 	lastActive            time.Time
 	Attempts              int64
 	Matches               int64
@@ -265,11 +266,16 @@ func gameReportEventIndex(event string) int {
 }
 
 func matchmakingTicketKey(version, queue, ticket string) string {
-	return strings.Join([]string{version, queue, ticket}, "|")
+	return version + "|" + queue + "|" + ticket
 }
 
 func matchmakingTagLeaseKey(version, tag string) string {
-	return strings.Join([]string{version, strings.ToUpper(tag)}, "|")
+	for i := range len(tag) {
+		if tag[i] >= 'a' && tag[i] <= 'z' {
+			return version + "|" + strings.ToUpper(tag)
+		}
+	}
+	return version + "|" + tag
 }
 
 func normalizeMatchmakingTag(tag string) string {
@@ -500,17 +506,23 @@ func (h *lobbyHandler) retainForReportsLocked(ticket *MatchmakingTicket) {
 	}
 }
 
-func (h *lobbyHandler) adjustTagLeaseCountLocked(ownerIP string, delta int) {
-	if ownerIP == "" || delta == 0 {
+func (h *lobbyHandler) adjustTagLeaseCountKeyLocked(ownerKey string, delta int) {
+	if ownerKey == "" || delta == 0 {
 		return
 	}
-	ownerKey := rateLimitKey(ownerIP)
 	next := h.tagLeaseCounts[ownerKey] + delta
 	if next <= 0 {
 		delete(h.tagLeaseCounts, ownerKey)
 		return
 	}
 	h.tagLeaseCounts[ownerKey] = next
+}
+
+func (h *lobbyHandler) adjustTagLeaseCountLocked(ownerIP string, delta int) {
+	if ownerIP == "" || delta == 0 {
+		return
+	}
+	h.adjustTagLeaseCountKeyLocked(rateLimitKey(ownerIP), delta)
 }
 
 func (h *lobbyHandler) deleteTagLeaseLocked(key string, lease *MatchmakingTagLease, now time.Time) {
@@ -545,22 +557,19 @@ func (h *lobbyHandler) matchmakingTagLeaseCountForIPLocked(ownerIP string) int {
 	return h.tagLeaseCounts[rateLimitKey(ownerIP)]
 }
 
-func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket, now time.Time) *matchmakingQueueResponse {
-	queueKey := ticket.pool()
-	response := &matchmakingQueueResponse{}
+type waitingQueueSnapshot struct {
+	scanned        bool
+	playersWaiting int
+	ownWaitMs      int64
+	oldestWaitMs   int64
+}
 
-	for _, other := range h.Waiting[queueKey] {
-		if other.MatchedID != "" || h.expireTicketLocked(other, now) == nil {
-			continue
-		}
-		response.PlayersWaiting++
-		waitMs := max(0, now.Sub(other.CreatedAt).Milliseconds())
-		response.OldestWaitMs = max(response.OldestWaitMs, waitMs)
-		if other == ticket {
-			response.OwnWaitMs = waitMs
-		}
+func (h *lobbyHandler) matchmakingQueueResponseFromSnapshotLocked(queueKey matchmakingPool, snap waitingQueueSnapshot) *matchmakingQueueResponse {
+	response := &matchmakingQueueResponse{
+		PlayersWaiting: snap.playersWaiting,
+		OwnWaitMs:      snap.ownWaitMs,
+		OldestWaitMs:   snap.oldestWaitMs,
 	}
-
 	if stats := h.Queues[queueKey]; stats != nil {
 		response.QueueAttemptCount = stats.Attempts
 		response.MatchCount = stats.Matches
@@ -572,20 +581,44 @@ func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket,
 		response.QueueCancellationCount = stats.Cancellations
 		response.QueueExpirationCount = stats.Expirations
 	}
-
 	return response
 }
 
-func (h *lobbyHandler) matchmakingTicketResponseLocked(status string, ticket *MatchmakingTicket, now time.Time) *matchmakingResponse {
+func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket, now time.Time) *matchmakingQueueResponse {
+	queueKey := ticket.pool()
+	snap := waitingQueueSnapshot{scanned: true}
+
+	for _, other := range h.Waiting[queueKey] {
+		if other.MatchedID != "" || h.expireTicketLocked(other, now) == nil {
+			continue
+		}
+		snap.playersWaiting++
+		waitMs := max(0, now.Sub(other.CreatedAt).Milliseconds())
+		snap.oldestWaitMs = max(snap.oldestWaitMs, waitMs)
+		if other == ticket {
+			snap.ownWaitMs = waitMs
+		}
+	}
+
+	return h.matchmakingQueueResponseFromSnapshotLocked(queueKey, snap)
+}
+
+func (h *lobbyHandler) matchmakingTicketResponseWithQueueLocked(status string, ticket *MatchmakingTicket, queue *matchmakingQueueResponse, now time.Time) *matchmakingResponse {
+	endpoints := make([]Endpoint, len(ticket.Endpoints))
+	copy(endpoints, ticket.Endpoints)
 	return &matchmakingResponse{
 		Status:    status,
 		Ticket:    ticket.ID,
-		Endpoints: append([]Endpoint{}, ticket.Endpoints...),
+		Endpoints: endpoints,
 		Token:     ticket.Token,
 		TagToken:  ticket.TagToken,
-		Queue:     h.matchmakingQueueResponseLocked(ticket, now),
+		Queue:     queue,
 		Events:    h.recurringEvents(now),
 	}
+}
+
+func (h *lobbyHandler) matchmakingTicketResponseLocked(status string, ticket *MatchmakingTicket, now time.Time) *matchmakingResponse {
+	return h.matchmakingTicketResponseWithQueueLocked(status, ticket, h.matchmakingQueueResponseLocked(ticket, now), now)
 }
 
 // activeMatchmakingTicketCountLocked excludes tickets retained only for runtime
@@ -620,15 +653,17 @@ func (h *lobbyHandler) reserveMatchmakingTagLocked(version, tag, token, ticketKe
 	if existing := h.TagLeases[leaseKey]; existing != nil && now.After(existing.CheckedIn.Add(leaseTimeout)) {
 		h.deleteTagLeaseLocked(leaseKey, existing, now)
 	}
+	ownerKey := rateLimitKey(ownerIP)
 	if existing := h.TagLeases[leaseKey]; existing != nil {
 		if !tokensEqual(existing.Token, token) {
 			return "", http.StatusConflict
 		}
-		if rateLimitKey(ownerIP) != rateLimitKey(existing.OwnerIP) {
-			if h.matchmakingTagLeaseCountForIPLocked(ownerIP) >= maxMatchmakingTagLeasesPerIP && shouldSweepMatchmakingAt(h.lastTagLeaseSweep, now) {
+		existingKey := rateLimitKey(existing.OwnerIP)
+		if ownerKey != existingKey {
+			if h.tagLeaseCounts[ownerKey] >= maxMatchmakingTagLeasesPerIP && shouldSweepMatchmakingAt(h.lastTagLeaseSweep, now) {
 				h.cleanupMatchmakingTagLeasesLocked(now)
 			}
-			if h.matchmakingTagLeaseCountForIPLocked(ownerIP) >= maxMatchmakingTagLeasesPerIP {
+			if h.tagLeaseCounts[ownerKey] >= maxMatchmakingTagLeasesPerIP {
 				return "", http.StatusTooManyRequests
 			}
 		}
@@ -640,23 +675,23 @@ func (h *lobbyHandler) reserveMatchmakingTagLocked(version, tag, token, ticketKe
 				h.deleteTicketLocked(oldTicket.Version, oldTicket.Queue, oldTicket.ID, now)
 			}
 		}
-		if rateLimitKey(ownerIP) != rateLimitKey(existing.OwnerIP) {
-			h.adjustTagLeaseCountLocked(existing.OwnerIP, -1)
-			h.adjustTagLeaseCountLocked(ownerIP, 1)
+		if ownerKey != existingKey {
+			h.adjustTagLeaseCountKeyLocked(existingKey, -1)
+			h.adjustTagLeaseCountKeyLocked(ownerKey, 1)
 		}
 		existing.TicketKey = ticketKey
 		existing.OwnerIP = ownerIP
 		existing.CheckedIn = now
 		return existing.Token, http.StatusOK
 	}
-	if (len(h.TagLeases) >= maxMatchmakingTagLeases || h.matchmakingTagLeaseCountForIPLocked(ownerIP) >= maxMatchmakingTagLeasesPerIP) &&
+	if (len(h.TagLeases) >= maxMatchmakingTagLeases || h.tagLeaseCounts[ownerKey] >= maxMatchmakingTagLeasesPerIP) &&
 		shouldSweepMatchmakingAt(h.lastTagLeaseSweep, now) {
 		h.cleanupMatchmakingTagLeasesLocked(now)
 	}
 	if h.TagLeases[leaseKey] == nil && len(h.TagLeases) >= maxMatchmakingTagLeases {
 		return "", http.StatusServiceUnavailable
 	}
-	if h.matchmakingTagLeaseCountForIPLocked(ownerIP) >= maxMatchmakingTagLeasesPerIP {
+	if h.tagLeaseCounts[ownerKey] >= maxMatchmakingTagLeasesPerIP {
 		return "", http.StatusTooManyRequests
 	}
 	// A client can persist this secret before its initial PUT, so losing the
@@ -678,7 +713,7 @@ func (h *lobbyHandler) reserveMatchmakingTagLocked(version, tag, token, ticketKe
 		OwnerIP:   ownerIP,
 		CheckedIn: now,
 	}
-	h.adjustTagLeaseCountLocked(ownerIP, 1)
+	h.adjustTagLeaseCountKeyLocked(ownerKey, 1)
 	return leaseToken, http.StatusOK
 }
 
@@ -760,10 +795,18 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 			}
 		}
 
-		match, other := h.findCompatibleMatchLocked(existing, now)
+		match, other, snap := h.findCompatibleMatchLocked(existing, now)
 		if match != nil {
 			h.registerMatchLocked(match, existing, other)
 			return h.matchmakingPairResponseLocked(existing, match, now), http.StatusOK
+		}
+		if snap.scanned {
+			return h.matchmakingTicketResponseWithQueueLocked(
+				"waiting",
+				existing,
+				h.matchmakingQueueResponseFromSnapshotLocked(pool, snap),
+				now,
+			), http.StatusOK
 		}
 
 		return h.matchmakingTicketResponseLocked("waiting", existing, now), http.StatusOK
@@ -828,7 +871,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 		h.Generations[generationKey] = h.newMatchmakingGenerationLocked(version, tags, now)
 	}
 
-	match, other := h.findCompatibleMatchLocked(ticket, now)
+	match, other, snap := h.findCompatibleMatchLocked(ticket, now)
 	if match != nil {
 		h.Tickets[key] = ticket
 		h.addWaitingTicketLocked(ticket)
@@ -840,10 +883,19 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 	h.Tickets[key] = ticket
 	h.addWaitingTicketLocked(ticket)
 	h.recordMatchmakingAttemptLocked(pool, now)
+	if snap.scanned {
+		snap.playersWaiting++
+		return h.matchmakingTicketResponseWithQueueLocked(
+			"waiting",
+			ticket,
+			h.matchmakingQueueResponseFromSnapshotLocked(pool, snap),
+			now,
+		), http.StatusOK
+	}
 	return h.matchmakingTicketResponseLocked("waiting", ticket, now), http.StatusOK
 }
 
-func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now time.Time) (*Match, *MatchmakingTicket) {
+func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now time.Time) (*Match, *MatchmakingTicket, waitingQueueSnapshot) {
 	// A refresh can pair two existing tickets, so admission of new tickets
 	// alone cannot enforce the match limit.
 	if len(h.Matches) >= maxMatchmakingMatches {
@@ -851,17 +903,28 @@ func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now 
 			h.cleanupMatchmakingLocked(now)
 		}
 		if len(h.Matches) >= maxMatchmakingMatches {
-			return nil, nil
+			return nil, nil, waitingQueueSnapshot{}
 		}
 	}
 
 	ticketTimeout := h.Config.Timeouts.MatchmakingTicket.Duration()
 	var candidate *MatchmakingTicket
+	snap := waitingQueueSnapshot{scanned: true}
 	for _, other := range h.Waiting[ticket.pool()] {
 		if other == ticket {
+			snap.playersWaiting++
+			waitMs := max(0, now.Sub(ticket.CreatedAt).Milliseconds())
+			snap.ownWaitMs = waitMs
+			snap.oldestWaitMs = max(snap.oldestWaitMs, waitMs)
 			continue
 		}
-		if h.expireTicketLocked(other, now) == nil || !ticketsCompatible(ticket, other, now, ticketTimeout) {
+		if other.MatchedID != "" || h.expireTicketLocked(other, now) == nil {
+			continue
+		}
+		snap.playersWaiting++
+		waitMs := max(0, now.Sub(other.CreatedAt).Milliseconds())
+		snap.oldestWaitMs = max(snap.oldestWaitMs, waitMs)
+		if !ticketsCompatible(ticket, other, now, ticketTimeout) {
 			continue
 		}
 
@@ -870,7 +933,7 @@ func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now 
 		}
 	}
 	if candidate == nil {
-		return nil, nil
+		return nil, nil, snap
 	}
 	first, second := ticket, candidate
 	if candidate.CreatedAt.Before(ticket.CreatedAt) || (candidate.CreatedAt.Equal(ticket.CreatedAt) && candidate.ID < ticket.ID) {
@@ -895,7 +958,7 @@ func (h *lobbyHandler) findCompatibleMatchLocked(ticket *MatchmakingTicket, now 
 		match.account = newAccountPairing(first, second)
 	}
 
-	return match, candidate
+	return match, candidate, snap
 }
 
 func (t *MatchmakingTicket) participantForMatch() MatchParticipant {
@@ -959,20 +1022,66 @@ func (h *lobbyHandler) queueStatsLocked(pool matchmakingPool, now time.Time) *Ma
 		if len(h.Queues) >= maxMatchmakingQueues {
 			h.forgetIdlestQueueLocked()
 		}
-		stats = &MatchmakingQueue{}
+		stats = &MatchmakingQueue{pool: pool}
 		h.Queues[pool] = stats
 	}
 	stats.lastActive = now
+	h.recordQueueActivityLocked(stats)
 	return stats
 }
 
+func (h *lobbyHandler) recordQueueActivityLocked(stats *MatchmakingQueue) {
+	if stats.orderEntry == nil {
+		back := h.queueOrder.Back()
+		if back == nil || !stats.lastActive.Before(back.Value.(*MatchmakingQueue).lastActive) {
+			stats.orderEntry = h.queueOrder.PushBack(stats)
+			return
+		}
+		for el := back.Prev(); el != nil; el = el.Prev() {
+			if !stats.lastActive.Before(el.Value.(*MatchmakingQueue).lastActive) {
+				stats.orderEntry = h.queueOrder.InsertAfter(stats, el)
+				return
+			}
+		}
+		stats.orderEntry = h.queueOrder.PushFront(stats)
+		return
+	}
+	back := h.queueOrder.Back()
+	if stats.orderEntry == back || !stats.lastActive.Before(back.Value.(*MatchmakingQueue).lastActive) {
+		if stats.orderEntry != back {
+			h.queueOrder.MoveToBack(stats.orderEntry)
+		}
+		return
+	}
+	for el := back.Prev(); el != nil; el = el.Prev() {
+		if el == stats.orderEntry {
+			return
+		}
+		if !stats.lastActive.Before(el.Value.(*MatchmakingQueue).lastActive) {
+			h.queueOrder.MoveAfter(stats.orderEntry, el)
+			return
+		}
+	}
+	h.queueOrder.MoveToFront(stats.orderEntry)
+}
+
 func (h *lobbyHandler) forgetIdlestQueueLocked() {
+	if h.queueOrder.Len() == len(h.Queues) && h.queueOrder.Len() > 0 {
+		oldest := h.queueOrder.Remove(h.queueOrder.Front()).(*MatchmakingQueue)
+		oldest.orderEntry = nil
+		delete(h.Queues, oldest.pool)
+		return
+	}
 	var idlest matchmakingPool
 	var oldest *MatchmakingQueue
 	for pool, stats := range h.Queues {
 		if oldest == nil || stats.lastActive.Before(oldest.lastActive) {
 			idlest, oldest = pool, stats
 		}
+	}
+	if oldest != nil && oldest.orderEntry != nil {
+		h.queueOrder.Remove(oldest.orderEntry)
+		oldest.orderEntry = nil
 	}
 	delete(h.Queues, idlest)
 }
@@ -1008,13 +1117,20 @@ func (h *lobbyHandler) recordMatchmakingOutcomeLocked(ticket *MatchmakingTicket,
 	}
 }
 
-func (h *lobbyHandler) refreshOrCreateMatchmakingTicket(ticketID string, pool matchmakingPool, ip, token string, tags *matchmakingTagPair, binding accountBinding, request matchmakingRequest) (*matchmakingResponse, int) {
+func (h *lobbyHandler) refreshOrCreateMatchmakingTicket(ticketID string, pool matchmakingPool, ip, token string, tags *matchmakingTagPair, binding accountBinding, request matchmakingRequest) (*matchmakingResponse, int, <-chan struct{}) {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
-	return h.refreshOrCreateMatchmakingTicketLocked(
+	resp, status := h.refreshOrCreateMatchmakingTicketLocked(
 		ticketID, pool, ip, request.Port, request.Metadata, token, tags,
 		request.LocalIPs, request.LocalEndpoints, request.RegistrationToken, binding, time.Now(),
 	)
+	if resp == nil || resp.Status != "waiting" {
+		return resp, status, nil
+	}
+	if t := h.Tickets[matchmakingTicketKey(pool.CompatibilityID, pool.Queue, ticketID)]; t != nil {
+		return resp, status, t.stateChanged
+	}
+	return resp, status, nil
 }
 
 func (h *lobbyHandler) cancelMatchmaking(version, queue, ticketID, token string, tags *matchmakingTagPair, registrationToken string) (*matchmakingResponse, int) {
@@ -1061,11 +1177,22 @@ func (h *lobbyHandler) matchmakingStateLocked(version, queue, ticketID string, t
 func matchmakingCodeOwnership(tags *matchmakingTagPair) [sha256.Size]byte {
 	// Tags are validated alphanumeric values, so the separators unambiguously
 	// bind both their orientation and the secret, even after raw claims are scrubbed.
-	return sha256.Sum256([]byte(tags.Self + "|" + tags.Peer + "|" + tags.SelfToken))
+	var buf [128]byte
+	b := append(buf[:0], tags.Self...)
+	b = append(b, '|')
+	b = append(b, tags.Peer...)
+	b = append(b, '|')
+	b = append(b, tags.SelfToken...)
+	return sha256.Sum256(b)
 }
 
 func matchmakingRegistrationOwnership(ticketKey, proof string) [sha256.Size]byte {
-	return sha256.Sum256([]byte("ordinary-registration\x00" + ticketKey + "\x00" + proof))
+	var buf [256]byte
+	b := append(buf[:0], "ordinary-registration\x00"...)
+	b = append(b, ticketKey...)
+	b = append(b, 0)
+	b = append(b, proof...)
+	return sha256.Sum256(b)
 }
 
 func matchmakingGenerationKey(ticketKey string, tags *matchmakingTagPair, proof string) [sha256.Size]byte {
@@ -1077,7 +1204,12 @@ func matchmakingGenerationKey(ticketKey string, tags *matchmakingTagPair, proof 
 	} else {
 		return ownership
 	}
-	return sha256.Sum256(append([]byte("matchmaking-generation\x00"+ticketKey+"\x00"), ownership[:]...))
+	var buf [256]byte
+	b := append(buf[:0], "matchmaking-generation\x00"...)
+	b = append(b, ticketKey...)
+	b = append(b, 0)
+	b = append(b, ownership[:]...)
+	return sha256.Sum256(b)
 }
 
 func (h *lobbyHandler) newMatchmakingGenerationLocked(version string, tags *matchmakingTagPair, now time.Time) *matchmakingGeneration {
@@ -1240,8 +1372,10 @@ func (h *lobbyHandler) deleteTicketLocked(version, queue, ticketID string, now t
 				generation.ExpiresAt = now.Add(h.Config.Timeouts.MatchmakingReportRetention.Duration())
 			}
 		}
-		if lease := h.TagLeases[matchmakingTagLeaseKey(version, ticket.SelfTag)]; lease.owns(ticket) {
-			lease.TicketKey = ""
+		if ticket.SelfTag != "" {
+			if lease := h.TagLeases[matchmakingTagLeaseKey(version, ticket.SelfTag)]; lease.owns(ticket) {
+				lease.TicketKey = ""
+			}
 		}
 		h.removeWaitingTicketLocked(ticket)
 		if ticket.reportEntry != nil {
@@ -1257,7 +1391,16 @@ func (h *lobbyHandler) deleteTicketLocked(version, queue, ticketID string, now t
 // request query, clamped to [0, maxMatchmakingLongPoll]. Malformed or
 // missing values disable long-polling and return 0.
 func parseLongPollWait(r *http.Request) time.Duration {
-	raw := r.URL.Query().Get("wait")
+	rawQuery := r.URL.RawQuery
+	if rawQuery == "" {
+		return 0
+	}
+	var raw string
+	if v, ok := strings.CutPrefix(rawQuery, "wait="); ok && !strings.ContainsAny(v, "&;=%+") {
+		raw = v
+	} else {
+		raw = r.URL.Query().Get("wait")
+	}
 	if raw == "" {
 		return 0
 	}
@@ -1281,7 +1424,10 @@ func (h *lobbyHandler) waitForMatchmakingResult(ctx context.Context, version, qu
 	if resp == nil || resp.Status != "waiting" {
 		return resp, status
 	}
+	return h.waitForMatchmakingChange(ctx, version, queue, ticketID, token, wait, stateChanged)
+}
 
+func (h *lobbyHandler) waitForMatchmakingChange(ctx context.Context, version, queue, ticketID, token string, wait time.Duration, stateChanged <-chan struct{}) (*matchmakingResponse, int) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -1291,7 +1437,7 @@ func (h *lobbyHandler) waitForMatchmakingResult(ctx context.Context, version, qu
 	case <-stateChanged:
 	}
 
-	resp, status, _ = h.matchmakingState(version, queue, ticketID, token)
+	resp, status, _ := h.matchmakingState(version, queue, ticketID, token)
 	return resp, status
 }
 
@@ -1343,8 +1489,7 @@ func (h *lobbyHandler) serveGameReport(w http.ResponseWriter, r *http.Request, t
 	if recorded && report.Event != "match_connected" {
 		h.Metrics.recordGameErrorWithReportID(report.Event, reportID)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(reportResponse{ReportID: reportID})
+	_ = writeJSONResponse(w, http.StatusOK, headerJSONUTF8, reportResponse{ReportID: reportID}, false)
 }
 
 // recordGameReport counts an event once per ticket. A repeated event returns
@@ -1451,23 +1596,24 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 
 	var resp *matchmakingResponse
 	var status int
+	var stateChanged <-chan struct{}
 	if r.Method == http.MethodPut {
 		pool := matchmakingPool{version, request.ClientVersion, request.PeerVersion, queue}
-		resp, status = h.refreshOrCreateMatchmakingTicket(ticket, pool, ip, token, tags, binding, request)
+		resp, status, stateChanged = h.refreshOrCreateMatchmakingTicket(ticket, pool, ip, token, tags, binding, request)
 	} else {
 		resp, status = h.cancelMatchmaking(version, queue, ticket, token, tags, request.RegistrationToken)
 	}
 
 	if r.Method == http.MethodPut && queue == accountMatchmakingQueue && status == http.StatusOK && resp != nil && resp.Status == "waiting" {
 		h.confirmAccountMatch(r.Context(), version, ticket, resp.Token)
-		resp, status, _ = h.matchmakingState(version, queue, ticket, resp.Token)
+		resp, status, stateChanged = h.matchmakingState(version, queue, ticket, resp.Token)
 	}
 
 	// Spend only the remaining poll budget after grant redemption or match
 	// registration. Use the response token so the initial PUT can wait too.
 	if r.Method == http.MethodPut && status == http.StatusOK && resp != nil && resp.Status == "waiting" {
 		if wait := time.Until(pollDeadline); wait > 0 {
-			resp, status = h.waitForMatchmakingResult(r.Context(), version, queue, ticket, resp.Token, wait)
+			resp, status = h.waitForMatchmakingChange(r.Context(), version, queue, ticket, resp.Token, wait, stateChanged)
 		}
 	}
 
@@ -1500,13 +1646,7 @@ func (h *lobbyHandler) serveMatchmaking(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	body, err := json.Marshal(resp)
-	if err != nil {
+	if err := writeJSONResponse(w, status, headerJSON, resp, true); err != nil {
 		h.respondError(w, "Internal error", http.StatusInternalServerError)
-		return
 	}
-
-	w.Header()["Content-Type"] = headerJSON
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
 }

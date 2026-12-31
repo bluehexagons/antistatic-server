@@ -84,3 +84,87 @@ func TestEventsCacheExpiresAtTransition(t *testing.T) {
 		check("public, max-age=300")
 	})
 }
+
+func TestNextRecurringEventMatchesCalendarScan(t *testing.T) {
+	reference := func(def QueueEventConfig, now time.Time) recurringQueueEvent {
+		now = now.UTC()
+		date := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		duration := def.Duration.Duration()
+		var start time.Time
+		for offset := -1; offset <= 7; offset++ {
+			candidateDate := date.AddDate(0, 0, offset)
+			if candidateDate.Weekday() != def.Weekday.Weekday() {
+				continue
+			}
+			candidate := time.Date(candidateDate.Year(), candidateDate.Month(), candidateDate.Day(), def.StartHourUTC, def.StartMinuteUTC, 0, 0, time.UTC)
+			end := candidate.Add(duration)
+			if !now.Before(candidate) && now.Before(end) {
+				start = candidate
+				break
+			}
+			if candidate.After(now) {
+				start = candidate
+				break
+			}
+		}
+		return recurringQueueEvent{
+			ID: def.ID, Name: def.Name, Region: def.Region,
+			Weekday: def.Weekday.Weekday().String(), StartHourUTC: def.StartHourUTC,
+			StartMinuteUTC: def.StartMinuteUTC, DurationMinutes: int(duration / time.Minute),
+			Active:      !now.Before(start) && now.Before(start.Add(duration)),
+			StartsAtUTC: start, EndsAtUTC: start.Add(duration),
+		}
+	}
+
+	anchors := []time.Time{
+		time.Date(2024, time.February, 28, 0, 0, 0, 0, time.UTC), // Leap day boundary.
+		time.Date(2026, time.December, 30, 0, 0, 0, 0, time.UTC), // Year boundary.
+	}
+	for _, anchor := range anchors {
+		for weekday := time.Sunday; weekday <= time.Saturday; weekday++ {
+			for _, startHour := range []int{0, 12, 23} {
+				for _, dur := range []time.Duration{time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour} {
+					def := QueueEventConfig{
+						ID: "ev", Name: "Ev", Region: "R",
+						Weekday: ConfigWeekday(weekday), StartHourUTC: startHour, StartMinuteUTC: 30,
+						Duration: ConfigDuration(dur),
+					}
+					if startHour == 0 {
+						def.StartMinuteUTC = 0
+					}
+					for dayOffset := range 7 {
+						for _, hour := range []int{0, 1, 12, 22, 23} {
+							now := anchor.AddDate(0, 0, dayOffset).Add(time.Duration(hour)*time.Hour + 30*time.Minute)
+							got := nextRecurringEvent(def, now)
+							want := reference(def, now)
+							if got != want {
+								t.Fatalf("def=%+v now=%v: got=%+v want=%+v", def, now, got, want)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestEventsCacheHandlesBoundariesAndPastTimestamps(t *testing.T) {
+	var cache eventsCache
+	defs := DefaultConfig().Events
+	before := time.Date(2026, time.July, 18, 20, 59, 59, 0, time.UTC)
+	atStart := time.Date(2026, time.July, 18, 21, 0, 0, 0, time.UTC)
+	atEnd := time.Date(2026, time.July, 18, 22, 0, 0, 0, time.UTC)
+
+	if ev := cache.get(defs, before); ev[0].Active {
+		t.Fatalf("before start = %+v, want inactive", ev[0])
+	}
+	if ev := cache.get(defs, atStart); !ev[0].Active {
+		t.Fatalf("at start = %+v, want active", ev[0])
+	}
+	if ev := cache.get(defs, before); ev[0].Active {
+		t.Fatalf("past timestamp = %+v, want inactive", ev[0])
+	}
+	if ev := cache.get(defs, atEnd); ev[0].Active {
+		t.Fatalf("at end = %+v, want inactive", ev[0])
+	}
+}

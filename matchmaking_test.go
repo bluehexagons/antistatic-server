@@ -1942,3 +1942,35 @@ func TestQueueSnapshotExpiresStaleCodeLease(t *testing.T) {
 		t.Fatalf("queue after lease expiration = %+v, %d, want one player waiting for 1500 ms and one expiration", response.Queue, status)
 	}
 }
+
+func TestMatchmakingQueueStatsLRUEvictionOrder(t *testing.T) {
+	h := newTestLobbyHandler()
+	base := time.Unix(10000, 0)
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+
+	oldest := testPool("code.oldest-0000")
+	refreshed := testPool("code.refreshed-0001")
+	outOfOrder := testPool("code.early-0002")
+
+	h.queueStatsLocked(refreshed, base)
+	h.queueStatsLocked(oldest, base.Add(time.Second))
+	for i := 2; i < maxMatchmakingQueues-1; i++ {
+		h.queueStatsLocked(testPool(fmt.Sprintf("code.fill-%04d", i)), base.Add(time.Duration(i+2)*time.Second))
+	}
+	// Refresh the earliest entry and insert an out-of-order earlier entry.
+	h.queueStatsLocked(refreshed, base.Add(time.Hour))
+	h.queueStatsLocked(outOfOrder, base.Add(500*time.Millisecond))
+
+	// Trigger two evictions: outOfOrder (500ms) first, then oldest (1s).
+	h.queueStatsLocked(testPool("code.new-1"), base.Add(2*time.Hour))
+	if h.Queues[outOfOrder] != nil || h.Queues[oldest] == nil || h.Queues[refreshed] == nil {
+		t.Fatalf("first eviction picked wrong pool: outOfOrder=%v oldest=%v refreshed=%v",
+			h.Queues[outOfOrder] != nil, h.Queues[oldest] != nil, h.Queues[refreshed] != nil)
+	}
+	h.queueStatsLocked(testPool("code.new-2"), base.Add(3*time.Hour))
+	if h.Queues[oldest] != nil || h.Queues[refreshed] == nil || len(h.Queues) != maxMatchmakingQueues {
+		t.Fatalf("second eviction picked wrong pool: oldest=%v refreshed=%v len=%d",
+			h.Queues[oldest] != nil, h.Queues[refreshed] != nil, len(h.Queues))
+	}
+}

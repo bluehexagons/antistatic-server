@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"container/list"
 	"encoding/json"
 	"log/slog"
@@ -11,6 +12,36 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var jsonBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+// writeJSONResponse encodes value into a pooled buffer before writing status
+// and headers, avoiding intermediate byte-slice clones and failing cleanly
+// before writing if encoding ever errors.
+func writeJSONResponse(w http.ResponseWriter, status int, contentType []string, value any, trimNewline bool) error {
+	buf := jsonBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 64<<10 {
+			jsonBufferPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(value); err != nil {
+		return err
+	}
+	body := buf.Bytes()
+	if trimNewline && len(body) > 0 && body[len(body)-1] == '\n' {
+		body = body[:len(body)-1]
+	}
+	w.Header()["Content-Type"] = contentType
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+	return nil
+}
 
 const maxPathLength = 512
 const maxLobbies = 10000
@@ -317,17 +348,30 @@ func (m *serverMetrics) recordQueueExpiration(now time.Time) {
 // recentActivity copies the hourly activity in time order, ending with the
 // current hour.
 func (m *serverMetrics) recentActivity(now time.Time) []activityBucket {
-	recent := make([]activityBucket, activityBucketCount)
-	first := now.UTC().Truncate(activityBucketDuration).Add(-(activityBucketCount - 1) * activityBucketDuration)
+	return m.recentActivityHours(now, activityBucketCount)
+}
+
+func (m *serverMetrics) recentActivityHours(now time.Time, count int) []activityBucket {
+	if count > activityBucketCount {
+		count = activityBucketCount
+	}
+	recent := make([]activityBucket, count)
+	first := now.UTC().Truncate(activityBucketDuration).Add(-time.Duration(count-1) * activityBucketDuration)
+	idx := m.activityIndex(first)
 	m.activityMu.Lock()
-	defer m.activityMu.Unlock()
 	for i := range recent {
 		start := first.Add(time.Duration(i) * activityBucketDuration)
-		recent[i].Start = start
-		if bucket := &m.activity[m.activityIndex(start)]; bucket.Start.Equal(start) {
+		if bucket := &m.activity[idx]; bucket.Start.Equal(start) {
 			recent[i] = *bucket
+		} else {
+			recent[i].Start = start
+		}
+		idx++
+		if idx == activityBucketCount {
+			idx = 0
 		}
 	}
+	m.activityMu.Unlock()
 	return recent
 }
 
@@ -340,11 +384,51 @@ func activityByHour(buckets []activityBucket) [activityHourCount]activityBucket 
 	return hours
 }
 
+type activityHourTotals struct {
+	Attempts           int64
+	Matches            int64
+	MatchWaitTotal     int64
+	MatchSuccesses     int64
+	MatchFailures      int64
+	QueueCancellations int64
+	QueueExpirations   int64
+}
+
 // snapshotActivity is the public summary, which hides hours with few players.
 func (m *serverMetrics) snapshotActivity(now time.Time) activitySummary {
-	hours := make([]activityHour, 0, activityHourCount)
-	for hour, bucket := range activityByHour(m.recentActivity(now)) {
-		entry := activityHour{HourUTC: hour}
+	first := now.UTC().Truncate(activityBucketDuration).Add(-(activityBucketCount - 1) * activityBucketDuration)
+	idx := m.activityIndex(first)
+	hour := first.Hour()
+	var byHour [activityHourCount]activityHourTotals
+
+	m.activityMu.Lock()
+	for i := range activityBucketCount {
+		start := first.Add(time.Duration(i) * activityBucketDuration)
+		if bucket := &m.activity[idx]; bucket.Start.Equal(start) {
+			totals := &byHour[hour]
+			totals.Attempts += bucket.Attempts
+			totals.Matches += bucket.Matches
+			totals.MatchWaitTotal += bucket.MatchWaitTotal
+			totals.MatchSuccesses += bucket.MatchSuccesses
+			totals.MatchFailures += bucket.MatchFailures
+			totals.QueueCancellations += bucket.QueueCancellations
+			totals.QueueExpirations += bucket.QueueExpirations
+		}
+		idx++
+		if idx == activityBucketCount {
+			idx = 0
+		}
+		hour++
+		if hour == activityHourCount {
+			hour = 0
+		}
+	}
+	m.activityMu.Unlock()
+
+	hours := make([]activityHour, activityHourCount)
+	for h := range activityHourCount {
+		bucket := byHour[h]
+		entry := activityHour{HourUTC: h}
 		if bucket.Attempts < activityPrivacyThreshold {
 			entry.Suppressed = bucket.Attempts > 0
 		} else {
@@ -358,7 +442,7 @@ func (m *serverMetrics) snapshotActivity(now time.Time) activitySummary {
 				entry.AverageMatchWaitMs = bucket.MatchWaitTotal / bucket.Matches
 			}
 		}
-		hours = append(hours, entry)
+		hours[h] = entry
 	}
 	return activitySummary{WindowDays: activityWindowDays, Timezone: "UTC", Hours: hours}
 }
@@ -373,6 +457,7 @@ type lobbyHandler struct {
 	Waiting              map[matchmakingPool]map[string]*MatchmakingTicket
 	Matches              map[string]*Match
 	Queues               map[matchmakingPool]*MatchmakingQueue
+	queueOrder           list.List // Matchmaking queues ordered by lastActive, oldest first.
 	TagLeases            map[string]*MatchmakingTagLease
 	tagLeaseCounts       map[string]int
 	Generations          map[[32]byte]*matchmakingGeneration
@@ -380,6 +465,7 @@ type lobbyHandler struct {
 	lastTagLeaseSweep    time.Time
 	lastGenerationSweep  time.Time
 	Metrics              serverMetrics
+	eventsCache          eventsCache
 	Ticker               *time.Ticker
 	Done                 chan struct{}
 	Once                 sync.Once
@@ -430,17 +516,22 @@ type healthResponse struct {
 
 func (h *lobbyHandler) healthResponse() healthResponse {
 	h.Mu.RLock()
-	defer h.Mu.RUnlock()
+	lobbyCount := len(h.Lobbies)
+	ticketCount := len(h.Tickets)
+	matchCount := len(h.Matches)
+	tagLeaseCount := len(h.TagLeases)
+	hasAccounts := h.Accounts != nil
+	h.Mu.RUnlock()
+
+	now := time.Now()
 	httpErrors, gameErrors := h.Metrics.snapshotRecentErrors()
-	httpErrorCount := h.Metrics.httpErrors.Load()
-	gameErrorCount := h.Metrics.gameErrors.Load()
 	resp := healthResponse{
 		Status:            "ok",
 		StartTime:         serverStartTime,
-		LobbyCount:        len(h.Lobbies),
-		TicketCount:       len(h.Tickets),
-		MatchCount:        len(h.Matches),
-		TagLeaseCount:     len(h.TagLeases),
+		LobbyCount:        lobbyCount,
+		TicketCount:       ticketCount,
+		MatchCount:        matchCount,
+		TagLeaseCount:     tagLeaseCount,
 		LobbiesCreated:    h.Metrics.lobbiesCreated.Load(),
 		SuccessfulMatches: h.Metrics.successfulMatches.Load(),
 		QueueAttemptCount: h.Metrics.queueAttempts.Load(),
@@ -448,15 +539,15 @@ func (h *lobbyHandler) healthResponse() healthResponse {
 		MatchFailureCount: h.Metrics.matchFailures.Load(),
 		QueueCancelCount:  h.Metrics.queueCancellations.Load(),
 		QueueExpireCount:  h.Metrics.queueExpirations.Load(),
-		HTTPErrorCount:    httpErrorCount,
-		GameErrorCount:    gameErrorCount,
+		HTTPErrorCount:    h.Metrics.httpErrors.Load(),
+		GameErrorCount:    h.Metrics.gameErrors.Load(),
 		RecentHTTPErrors:  httpErrors,
 		RecentGameErrors:  gameErrors,
-		Activity:          h.Metrics.snapshotActivity(time.Now()),
-		Events:            h.recurringEvents(time.Now()),
+		Activity:          h.Metrics.snapshotActivity(now),
+		Events:            h.recurringEvents(now),
 		Version:           serverVersion,
 	}
-	if h.Accounts != nil {
+	if hasAccounts {
 		resp.AccountMatchmakingQueue = accountMatchmakingQueue
 	}
 	return resp
@@ -494,9 +585,9 @@ func (h *lobbyHandler) admitClient(w http.ResponseWriter, identity clientIdentit
 
 func (h *lobbyHandler) recurringEvents(now time.Time) []recurringQueueEvent {
 	if !h.Config.Features.Events {
-		return []recurringQueueEvent{}
+		return emptyRecurringEvents
 	}
-	return recurringQueueEvents(h.Config.Events, now)
+	return h.eventsCache.get(h.Config.Events, now)
 }
 
 func (h *lobbyHandler) Maintain() {
@@ -697,8 +788,7 @@ func (h *lobbyHandler) serveLobby(w http.ResponseWriter, r *http.Request, ip, ke
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	w.Header()["Content-Type"] = headerJSONUTF8
-	_ = json.NewEncoder(w).Encode(response)
+	_ = writeJSONResponse(w, http.StatusOK, headerJSONUTF8, response, false)
 }
 
 // liveLobbyLocked drops a lobby's expired members before returning it. A lobby

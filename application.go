@@ -105,6 +105,7 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 		return nil, err
 	}
 	lobby.Config = config.Game
+	lobby.eventsCache.entry.Store(nil)
 	lobby.Store = config.Store
 	lobby.Accounts = config.Accounts
 	reportLimiter := newRateLimiter(10, 20, time.Minute)

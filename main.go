@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -72,9 +71,8 @@ func serveHealth(lobby *lobbyHandler, w http.ResponseWriter, r *http.Request) {
 	if !publicReadMethod(w, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(lobby.healthResponse())
+	w.Header()["Cache-Control"] = headerNoStore
+	_ = writeJSONResponse(w, http.StatusOK, headerJSONUTF8, lobby.healthResponse(), false)
 }
 
 var healthHTMLTemplate = template.Must(template.New("health").Parse(`<!doctype html>
