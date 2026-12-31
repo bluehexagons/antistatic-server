@@ -173,8 +173,9 @@ type serverMetrics struct {
 	recentHTTPErrors []recentError
 	recentGameErrors []recentGameError
 
-	activityMu sync.Mutex
-	activity   [activityBucketCount]activityBucket
+	activityMu      sync.Mutex
+	activity        [activityBucketCount]activityBucket
+	activityUnsaved bool
 
 	traffic httpTraffic
 }
@@ -284,6 +285,7 @@ func (m *serverMetrics) activityBucketLocked(now time.Time) *activityBucket {
 	if !bucket.Start.Equal(start) {
 		*bucket = activityBucket{Start: start}
 	}
+	m.activityUnsaved = true // Callers are about to count something.
 	return bucket
 }
 
@@ -643,6 +645,7 @@ func (h *lobbyHandler) maintainAt(now time.Time) {
 	h.sweepExpired(now)
 	if h.Store != nil {
 		h.Store.maintain(now)
+		h.Store.maintainActivity(&h.Metrics, now)
 	}
 }
 
@@ -653,6 +656,11 @@ func (h *lobbyHandler) Stop() {
 		}
 	})
 	h.MaintainWG.Wait()
+	if h.Store != nil {
+		if err := h.Store.saveActivity(&h.Metrics, time.Now()); err != nil {
+			slog.Error("Matchmaking activity could not be saved", "error", err)
+		}
+	}
 }
 
 type lobbyResponse struct {
@@ -677,7 +685,10 @@ func (h *lobbyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.Trim(r.URL.Path, "/")
 	rest, ok := strings.CutPrefix(trimmed, "api/v1/")
 	if !ok {
-		h.respondError(w, "Invalid path", http.StatusNotFound)
+		// Scanners probe every public host. Count them, but leave the short
+		// list of recent errors to clients of this API.
+		h.Metrics.httpErrors.Add(1)
+		http.Error(w, "Invalid path", http.StatusNotFound)
 		return
 	}
 	resource, afterResource, hasAfterResource := strings.Cut(rest, "/")

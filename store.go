@@ -253,6 +253,7 @@ type reportStore struct {
 	eventDigestKey [32]byte
 	eventDigests   map[storeCollection]map[string]string
 	nextCompaction time.Time // Only used by maintain.
+	nextActivity   time.Time // Only used by maintainActivity.
 	now            func() time.Time
 }
 

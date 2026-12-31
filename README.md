@@ -172,7 +172,7 @@ report for being full.
 
 | Variable                        | Description                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `ANTISTATIC_DATA_DIR`           | Directory for the append-only report JSON Lines files. When unset, collection endpoints return 503.                 |
+| `ANTISTATIC_DATA_DIR`           | Directory for reports and matchmaking activity. When unset, collection endpoints return 503.                        |
 | `ANTISTATIC_ADMIN_USERNAME`     | HTTP Basic username for `/admin/`. Must be set with the password.                                                   |
 | `ANTISTATIC_ADMIN_PASSWORD`     | HTTP Basic password for `/admin/`. Must be set with the username.                                                   |
 | `ANTISTATIC_ACCOUNT_API_ORIGIN` | HTTPS origin of the API behind [account-backed quick play](#account-backed-quick-play). Must be set with the token. |
@@ -446,6 +446,11 @@ tracks its record count and netplay IDs. New reports can be appended while
 there is room. A collection that could not be read at startup rejects writes
 until a retry reads it successfully.
 
+The directory also has `activity.json`, the hourly matchmaking totals of the last
+14 days: searches, waits, matches and coarse outcomes across all queues. It is
+replaced within 30 seconds of a change and on shutdown. If it cannot be read, the
+server logs the error and starts counting anew.
+
 Records contain only a random server report ID, a server time rounded to 15
 minutes, app version, and the documented typed fields. The store never adds
 client IPs, user agents, authorization headers, tokens, network endpoints,
@@ -502,7 +507,9 @@ logged or shared. Coordination responses use `Cache-Control: no-store`.
 ### Admin server pages
 
 These pages work without `ANTISTATIC_DATA_DIR`. Their data is in memory, so it
-starts over with the process, and every time is in UTC.
+starts over with the process. With a data directory, the 14 days of matchmaking
+activity behind **Queue times**, **Match results** and **Time of day** carry over.
+Every time is in UTC.
 
 - **Overview** starts with what needs attention: server errors in the last hour,
   [in-memory limits](#operational-limits) that are at least 80% full and report
@@ -593,8 +600,9 @@ tags, or tokens. Hour buckets with fewer than three attempts are suppressed.
 Visible buckets also include client connection successes/failures and queue
 cancellations/expirations. Post-connect runtime diagnostics do not inflate the
 connection-failure counter.
-The counters are in-memory and reset on restart; they are intended as a rough
-guide for when queueing is likely to be quieter, not as a player census.
+With a data directory, these hourly totals survive restarts. The other counters
+in this response are in-memory and start from zero. All of them are intended as a
+rough guide for when queueing is likely to be quieter, not as a player census.
 
 `successful_matches` counts pairs formed by the server. The connection success
 and failure counters come from the client report contract below; a match with
@@ -604,7 +612,9 @@ or waited past their timeout.
 
 The `http_errors` and `game_errors` arrays contain only a short, bounded list
 of coarse error codes, alongside the aggregate error counters. HTTP errors are
-protocol or request failures such as an invalid path. Game errors are server
+protocol or request failures such as an invalid path below `/api/v1`. Requests
+for any other unknown URL, which are mostly scanners, count toward
+`http_error_count` but are not listed. Game errors are server
 failures and authenticated client reports of a small, fixed set of
 connection/handshake/runtime failures. Client reports include an anonymous
 report ID so an operator can correlate a player's bug report with the coarse

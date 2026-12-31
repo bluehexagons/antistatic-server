@@ -38,6 +38,7 @@ The main source-level customization points are:
 | `admin/style.css`                  | Admin colors, which follow the landing page and are set at the top of the file                           |
 | `admin_*.go`, `traffic.go`         | Generic server pages in the admin UI and the traffic statistics behind them                              |
 | `log_history.go`                   | The part of the server log that the admin UI shows                                                       |
+| `activity_store.go`                | Hourly matchmaking totals that survive restarts                                                          |
 | `store.go`                         | Persisted record shapes, retention, deduplication, and collection registration                           |
 
 Keep generic lifecycle and transport behavior in `lobby.go`, `matchmaking.go`,

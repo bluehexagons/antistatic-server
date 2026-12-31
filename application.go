@@ -108,6 +108,12 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 	lobby.eventsCache.entry.Store(nil)
 	lobby.Store = config.Store
 	lobby.Accounts = config.Accounts
+	if config.Store != nil {
+		// Losing the history must not keep players from meeting.
+		if err := config.Store.loadActivity(&lobby.Metrics); err != nil {
+			slog.Error("Earlier matchmaking activity could not be read", "error", err)
+		}
+	}
 	reportLimiter := newRateLimiter(10, 20, time.Minute)
 	api := reportAPI{store: config.Store, limiter: reportLimiter, config: config.Game}
 	mux := http.NewServeMux()

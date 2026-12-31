@@ -115,6 +115,22 @@ func TestHealthReportsStartupMetrics(t *testing.T) {
 	}
 }
 
+func TestHealthDoesNotListScannedURLs(t *testing.T) {
+	handler, lobby := newTestService(t)
+	for _, target := range []string{"/wp-login.php", "/.env", "/api/v2/lobbies/ABC123"} {
+		if got := request(handler, http.MethodGet, target).Code; got != http.StatusNotFound {
+			t.Fatalf("%s = %d, want 404", target, got)
+		}
+	}
+	if health := lobby.healthResponse(); health.HTTPErrorCount != 3 || len(health.RecentHTTPErrors) != 0 {
+		t.Fatalf("health counted %d errors and listed %+v, want 3 unlisted", health.HTTPErrorCount, health.RecentHTTPErrors)
+	}
+	request(handler, http.MethodGet, apiPrefix+"/unknown/ABC123")
+	if health := lobby.healthResponse(); health.HTTPErrorCount != 4 || len(health.RecentHTTPErrors) != 1 {
+		t.Fatalf("health counted %d errors and listed %+v, want the API error listed", health.HTTPErrorCount, health.RecentHTTPErrors)
+	}
+}
+
 func TestNormalizeMetricCode(t *testing.T) {
 	tests := []struct {
 		name    string
