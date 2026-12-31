@@ -106,5 +106,6 @@ jobs:
           files: artifacts/*/*
           fail_on_unmatched_files: true
           draft: false
-          prerelease: false
+          # A tag such as v0.11.0-rc.1 must not become the latest release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
