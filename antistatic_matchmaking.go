@@ -60,11 +60,11 @@ func (t *MatchmakingTicket) pool() matchmakingPool {
 // maintain in a fork.
 func ticketsCompatible(first, second *MatchmakingTicket, now time.Time, timeout time.Duration) bool {
 	return first != second &&
-		first.pool() == second.pool() &&
 		second.MatchedID == "" &&
-		second.waiting(now, timeout) &&
 		!first.sharesEndpoint(second) &&
-		first.tagMatches(second)
+		first.tagMatches(second) &&
+		first.pool() == second.pool() &&
+		second.waiting(now, timeout)
 }
 
 // assignMatchParticipants contains the bundled Antistatic host/client policy.

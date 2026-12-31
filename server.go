@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var jsonEncodeOptions = json.DefaultOptionsV1()
 
 var jsonBufferPool = sync.Pool{
 	New: func() any {
@@ -30,16 +33,15 @@ func writeJSONResponse(w http.ResponseWriter, status int, contentType []string, 
 			jsonBufferPool.Put(buf)
 		}
 	}()
-	if err := json.NewEncoder(buf).Encode(value); err != nil {
+	if err := jsonv2.MarshalWrite(buf, value, jsonEncodeOptions); err != nil {
 		return err
 	}
-	body := buf.Bytes()
-	if trimNewline && len(body) > 0 && body[len(body)-1] == '\n' {
-		body = body[:len(body)-1]
+	if !trimNewline {
+		buf.WriteByte('\n')
 	}
 	w.Header()["Content-Type"] = contentType
 	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	_, _ = w.Write(buf.Bytes())
 	return nil
 }
 
@@ -612,11 +614,15 @@ func (h *lobbyHandler) Maintain() {
 func (h *lobbyHandler) cleanLobbiesLocked(now time.Time) {
 	h.lastLobbySweep = now
 	previousCount := len(h.Lobbies)
+	memberTimeout := h.Config.Timeouts.LobbyMember.Duration()
 	for k, l := range h.Lobbies {
-		l.Clean(now, h.Config.Timeouts.LobbyMember.Duration())
+		l.Mu.Lock()
+		l.cleanLocked(now, memberTimeout)
 		if len(l.Members) == 0 {
+			l.retired = true
 			delete(h.Lobbies, k)
 		}
+		l.Mu.Unlock()
 	}
 	if expired := previousCount - len(h.Lobbies); expired > 0 {
 		slog.Info("Empty lobbies expired", "count", expired)
@@ -798,20 +804,54 @@ func (h *lobbyHandler) liveLobbyLocked(storageKey string, now time.Time) *Lobby 
 	if lobby == nil {
 		return nil
 	}
-	lobby.Clean(now, h.Config.Timeouts.LobbyMember.Duration())
+	lobby.Mu.Lock()
+	lobby.cleanLocked(now, h.Config.Timeouts.LobbyMember.Duration())
 	if len(lobby.Members) == 0 {
+		lobby.retired = true
 		delete(h.Lobbies, storageKey)
+		lobby.Mu.Unlock()
 		return nil
 	}
+	lobby.Mu.Unlock()
 	return lobby
 }
 
 func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckInBody) (lobbyResponse, error) {
-	h.Mu.Lock()
-	defer h.Mu.Unlock()
 	now := time.Now()
 	storageKey := lobbyStorageKey(request.CompatibilityID, key)
-	lobby := h.liveLobbyLocked(storageKey, now)
+
+	// Fast path: check in to an already-live lobby under its own mutex so
+	// concurrent rooms, matchmaking, and /health do not serialize on h.Mu.
+	h.Mu.RLock()
+	lobby := h.Lobbies[storageKey]
+	memberTimeout := h.Config.Timeouts.LobbyMember.Duration()
+	h.Mu.RUnlock()
+	if lobby != nil {
+		lobby.Mu.Lock()
+		if !lobby.retired {
+			lobby.cleanLocked(now, memberTimeout)
+			if len(lobby.Members) > 0 {
+				memberToken, err := lobby.checkInLocked(ip, request.Port, token, request.LocalIPs, request.LocalEndpoints, now)
+				if err != nil {
+					lobby.Mu.Unlock()
+					return lobbyResponse{}, err
+				}
+				snapshot := lobby.snapshotForLocked(ip)
+				lobby.Mu.Unlock()
+				return lobbyResponse{
+					Lobby:    snapshot,
+					Endpoint: Endpoint{IP: ip, Port: request.Port},
+					Token:    memberToken,
+				}, nil
+			}
+		}
+		lobby.Mu.Unlock()
+	}
+
+	h.Mu.Lock()
+	defer h.Mu.Unlock()
+	now = time.Now()
+	lobby = h.liveLobbyLocked(storageKey, now)
 	if lobby == nil {
 		if token != "" {
 			return lobbyResponse{}, errLobbyMemberTokenMismatch
@@ -826,12 +866,16 @@ func (h *lobbyHandler) checkInToLobby(key, ip, token string, request lobbyCheckI
 		h.Lobbies[storageKey] = lobby
 		h.Metrics.recordLobbyCreated()
 	}
-	memberToken, err := lobby.CheckIn(ip, request.Port, token, request.LocalIPs, request.LocalEndpoints, now)
+	lobby.Mu.Lock()
+	memberToken, err := lobby.checkInLocked(ip, request.Port, token, request.LocalIPs, request.LocalEndpoints, now)
 	if err != nil {
+		lobby.Mu.Unlock()
 		return lobbyResponse{}, err
 	}
+	snapshot := lobby.snapshotForLocked(ip)
+	lobby.Mu.Unlock()
 	return lobbyResponse{
-		Lobby:    lobby.SnapshotFor(ip),
+		Lobby:    snapshot,
 		Endpoint: Endpoint{IP: ip, Port: request.Port},
 		Token:    memberToken,
 	}, nil
@@ -841,14 +885,23 @@ func (h *lobbyHandler) leaveLobby(compatibilityID, key, token string) error {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
 	storageKey := lobbyStorageKey(compatibilityID, key)
-	lobby := h.liveLobbyLocked(storageKey, time.Now())
+	lobby := h.Lobbies[storageKey]
 	if lobby == nil {
 		return nil
 	}
-	if err := lobby.CheckOut(token); err != nil {
+	lobby.Mu.Lock()
+	defer lobby.Mu.Unlock()
+	lobby.cleanLocked(time.Now(), h.Config.Timeouts.LobbyMember.Duration())
+	if len(lobby.Members) == 0 {
+		lobby.retired = true
+		delete(h.Lobbies, storageKey)
+		return nil
+	}
+	if err := lobby.checkOutLocked(token); err != nil {
 		return err
 	}
 	if len(lobby.Members) == 0 {
+		lobby.retired = true
 		delete(h.Lobbies, storageKey)
 	}
 	return nil

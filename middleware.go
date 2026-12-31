@@ -56,17 +56,31 @@ var (
 // carry them too; without CORS headers a browser client cannot read a 429.
 // Traffic goes outside everything, so that it counts every answer.
 func newHTTPHandler(app http.Handler, limiter *rateLimiter, traffic *httpTraffic) http.Handler {
-	return traffic.middleware(
-		requestIDMiddleware(
-			securityHeaders(
-				limiter.middleware(
-					maxBytes(maxRequestBytes)(
-						withTimeout(requestTimeout)(app),
-					),
-				),
+	inner := securityHeaders(
+		limiter.middleware(
+			maxBytes(maxRequestBytes)(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+					defer cancel()
+					if ids := w.Header()["X-Request-Id"]; len(ids) > 0 {
+						ctx = context.WithValue(ctx, requestIDKey, ids[0])
+					}
+					app.ServeHTTP(w, r.WithContext(ctx))
+				}),
 			),
 		),
 	)
+	return traffic.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var requestID string
+		if values := r.Header["X-Request-Id"]; len(values) > 0 {
+			requestID = values[0]
+		}
+		if !validRequestID(requestID) {
+			requestID = generateRequestID()
+		}
+		w.Header()["X-Request-Id"] = []string{requestID}
+		inner.ServeHTTP(w, r)
+	}))
 }
 
 func generateRequestID() string {

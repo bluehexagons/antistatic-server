@@ -1,9 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"log/slog"
 	"math"
 	"mime"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 )
+
+var strictJSONDecodeOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true))
 
 var eventIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{15,79}$`)
 var coarseIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -124,18 +127,20 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, destination any) i
 			return http.StatusUnsupportedMediaType
 		}
 	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
+	buf := jsonBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 64<<10 {
+			jsonBufferPool.Put(buf)
+		}
+	}()
+	if _, err := buf.ReadFrom(r.Body); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return http.StatusRequestEntityTooLarge
 		}
 		return http.StatusBadRequest
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return http.StatusRequestEntityTooLarge
-		}
+	if err := jsonv2.Unmarshal(buf.Bytes(), destination, strictJSONDecodeOptions); err != nil {
 		return http.StatusBadRequest
 	}
 	return 0
@@ -215,9 +220,7 @@ func (api reportAPI) crash(w http.ResponseWriter, r *http.Request) {
 		writeIngestError(w, http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(reportResponse{ReportID: id})
+	_ = writeJSONResponse(w, http.StatusCreated, headerJSONUTF8, reportResponse{ReportID: id}, false)
 }
 
 func (api reportAPI) feedback(w http.ResponseWriter, r *http.Request) {
@@ -242,9 +245,7 @@ func (api reportAPI) feedback(w http.ResponseWriter, r *http.Request) {
 		writeIngestError(w, http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(reportResponse{ReportID: id})
+	_ = writeJSONResponse(w, http.StatusCreated, headerJSONUTF8, reportResponse{ReportID: id}, false)
 }
 
 func (api reportAPI) performance(w http.ResponseWriter, r *http.Request) {

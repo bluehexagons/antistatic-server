@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -915,5 +917,72 @@ func TestLobbyRefreshCannotDuplicateAnotherMembersEndpoint(t *testing.T) {
 	refresh := decodeLobbyResponse(t, serveLobbyRequestWithToken(h, http.MethodPut, first, addr, owner.Token))
 	if !reflect.DeepEqual(refresh.Lobby, other.Lobby) {
 		t.Fatal("rejected refresh changed a lobby endpoint")
+	}
+}
+
+func TestLobbyConcurrentCheckInLeaveAndSweep(t *testing.T) {
+	h := newTestLobbyHandler()
+	h.Config.Timeouts.LobbyMember = ConfigDuration(2 * time.Millisecond)
+
+	const workers = 6
+	const iterations = 80
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			ip := fmt.Sprintf("198.51.100.%d", 10+w)
+			port := 40000 + w
+			req := lobbyCheckInBody{
+				clientIdentity: clientIdentity{ClientVersion: "0.11.0", CompatibilityID: "antistatic-v1"},
+				Port:           port,
+			}
+			for i := range iterations {
+				resp, err := h.checkInToLobby("RACE1", ip, "", req)
+				if err != nil {
+					t.Errorf("worker %d iter %d join failed: %v", w, i, err)
+					return
+				}
+				if resp.Lobby == nil || len(resp.Lobby.Members) == 0 {
+					t.Errorf("worker %d iter %d returned empty lobby snapshot", w, i)
+					return
+				}
+				// Refresh once (may fail with token mismatch if swept right before refresh).
+				_, err = h.checkInToLobby("RACE1", ip, resp.Token, req)
+				if err != nil && err != errLobbyMemberTokenMismatch {
+					t.Errorf("worker %d iter %d refresh error: %v", w, i, err)
+					return
+				}
+				if err := h.leaveLobby("antistatic-v1", "RACE1", resp.Token); err != nil && err != errLobbyMemberTokenMismatch {
+					t.Errorf("worker %d iter %d leave error: %v", w, i, err)
+					return
+				}
+			}
+		})
+	}
+	done := make(chan struct{})
+	var sweeperWG sync.WaitGroup
+	sweeperWG.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				h.sweepExpired(time.Now())
+				_ = h.healthResponse()
+				_, _, _ = h.capacity(time.Now())
+				time.Sleep(time.Millisecond)
+			}
+		}
+	})
+	wg.Wait()
+	close(done)
+	sweeperWG.Wait()
+
+	// After all workers leave, a final sweep past the member timeout must leave no orphan lobby.
+	h.sweepExpired(time.Now().Add(time.Second))
+	h.Mu.RLock()
+	remaining := len(h.Lobbies)
+	h.Mu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("remaining lobbies after final sweep = %d, want 0", remaining)
 	}
 }

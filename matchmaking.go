@@ -99,7 +99,7 @@ type matchmakingTagPair struct {
 func (t *MatchmakingTicket) sharesEndpoint(other *MatchmakingTicket) bool {
 	for _, a := range t.Endpoints {
 		for _, b := range other.Endpoints {
-			if a.IP == b.IP && a.Port == b.Port {
+			if a.Port == b.Port && a.IP == b.IP {
 				return true
 			}
 		}
@@ -326,7 +326,7 @@ func matchmakingMatchID(version, queue string, first, second MatchParticipant) s
 }
 
 func (t *MatchmakingTicket) waiting(now time.Time, timeout time.Duration) bool {
-	return t.MatchedID == "" && now.Before(t.CheckedIn.Add(timeout)) &&
+	return t.MatchedID == "" && now.Sub(t.CheckedIn) < timeout &&
 		(t.account.ID == "" || now.Before(t.account.ExpiresAt))
 }
 
@@ -1412,21 +1412,11 @@ func parseLongPollWait(r *http.Request) time.Duration {
 	return time.Duration(min(seconds, int64(maxMatchmakingLongPoll/time.Second))) * time.Second
 }
 
-// waitForMatchmakingResult waits for a ticket state notification, the
+// waitForMatchmakingChange waits for a ticket state notification, the
 // deadline, client disconnect, or server shutdown, which would otherwise wait
-// for every parked poll before a replacement could start. It rechecks state
-// while holding the lock before and after the wait so a match cannot be lost to
-// a notification race. The final authenticated state is returned after a wakeup
-// so cancellation, expiration, and endpoint refreshes are not hidden by the
-// initial snapshot.
-func (h *lobbyHandler) waitForMatchmakingResult(ctx context.Context, version, queue, ticketID, token string, wait time.Duration) (*matchmakingResponse, int) {
-	resp, status, stateChanged := h.matchmakingState(version, queue, ticketID, token)
-	if resp == nil || resp.Status != "waiting" {
-		return resp, status
-	}
-	return h.waitForMatchmakingChange(ctx, version, queue, ticketID, token, wait, stateChanged)
-}
-
+// for every parked poll before a replacement could start. The final
+// authenticated state is rechecked under lock after a wakeup so cancellation,
+// expiration, and endpoint refreshes are not hidden by the initial snapshot.
 func (h *lobbyHandler) waitForMatchmakingChange(ctx context.Context, version, queue, ticketID, token string, wait time.Duration, stateChanged <-chan struct{}) (*matchmakingResponse, int) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +26,17 @@ func TestBundledAntistaticConfigMatchesDefaults(t *testing.T) {
 	}
 	if !reflect.DeepEqual(config, DefaultConfig()) {
 		t.Fatalf("bundled config differs from defaults:\nloaded:  %#v\ndefault: %#v", config, DefaultConfig())
+	}
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("marshal default config: %v", err)
+	}
+	reloaded, err := LoadConfig(writeTestConfig(t, string(encoded)))
+	if err != nil {
+		t.Fatalf("reload marshaled config: %v", err)
+	}
+	if !reflect.DeepEqual(reloaded, config) {
+		t.Fatalf("round-tripped config differs:\nreloaded: %#v\noriginal: %#v", reloaded, config)
 	}
 }
 

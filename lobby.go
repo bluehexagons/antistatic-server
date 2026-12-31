@@ -11,6 +11,7 @@ type Lobby struct {
 	Key     string       `json:"key"`
 	Mu      sync.RWMutex `json:"-"`
 	Members []*Member    `json:"members"`
+	retired bool
 }
 
 type LobbySnapshot struct {
@@ -31,10 +32,37 @@ var errLobbyCapacity = errors.New("too many lobbies")
 func (l *Lobby) SnapshotFor(requesterIP string) *LobbySnapshot {
 	l.Mu.RLock()
 	defer l.Mu.RUnlock()
+	return l.snapshotForLocked(requesterIP)
+}
 
+func (l *Lobby) snapshotForLocked(requesterIP string) *LobbySnapshot {
 	views := make([]MemberView, len(l.Members))
+	totalEndpoints := 0
+	for _, m := range l.Members {
+		totalEndpoints += len(m.Endpoints)
+	}
+	endpoints := make([]Endpoint, 0, totalEndpoints)
 	for i, m := range l.Members {
-		views[i] = m.View(requesterIP)
+		v := MemberView{}
+		if len(m.Endpoints) > 0 {
+			start := len(endpoints)
+			endpoints = append(endpoints, m.Endpoints...)
+			v.Endpoints = endpoints[start:len(endpoints):len(endpoints)]
+		}
+		if requesterIP != "" && (len(m.LocalIPs) > 0 || len(m.LocalEndpoints) > 0) {
+			for _, e := range m.Endpoints {
+				if e.IP == requesterIP {
+					if len(m.LocalIPs) > 0 {
+						v.LocalIPs = append([]string(nil), m.LocalIPs...)
+					}
+					if len(m.LocalEndpoints) > 0 {
+						v.LocalEndpoints = append([]Endpoint(nil), m.LocalEndpoints...)
+					}
+					break
+				}
+			}
+		}
+		views[i] = v
 	}
 
 	return &LobbySnapshot{
@@ -46,9 +74,12 @@ func (l *Lobby) SnapshotFor(requesterIP string) *LobbySnapshot {
 func (l *Lobby) Clean(now time.Time, memberTimeout time.Duration) {
 	l.Mu.Lock()
 	defer l.Mu.Unlock()
+	l.cleanLocked(now, memberTimeout)
+}
 
+func (l *Lobby) cleanLocked(now time.Time, memberTimeout time.Duration) {
 	l.Members = slices.DeleteFunc(l.Members, func(m *Member) bool {
-		if now.After(m.CheckedIn.Add(memberTimeout)) {
+		if now.Sub(m.CheckedIn) > memberTimeout {
 			return true
 		}
 		m.Endpoints = m.endpointCheckIns.prune(m.Endpoints, now, memberTimeout)
@@ -67,6 +98,10 @@ func (l *Lobby) Clean(now time.Time, memberTimeout time.Duration) {
 func (l *Lobby) CheckIn(ip string, port int, token string, localIPs []string, localEndpoints []Endpoint, now time.Time) (string, error) {
 	l.Mu.Lock()
 	defer l.Mu.Unlock()
+	return l.checkInLocked(ip, port, token, localIPs, localEndpoints, now)
+}
+
+func (l *Lobby) checkInLocked(ip string, port int, token string, localIPs []string, localEndpoints []Endpoint, now time.Time) (string, error) {
 	// Check the whole lobby before moving a member to a new endpoint.
 	// Two clients behind one NAT can otherwise publish the same mapping.
 	var owner *Member
@@ -112,6 +147,10 @@ func (l *Lobby) CheckIn(ip string, port int, token string, localIPs []string, lo
 func (l *Lobby) CheckOut(token string) error {
 	l.Mu.Lock()
 	defer l.Mu.Unlock()
+	return l.checkOutLocked(token)
+}
+
+func (l *Lobby) checkOutLocked(token string) error {
 	if token == "" {
 		return errLobbyMemberTokenMismatch
 	}

@@ -604,3 +604,65 @@ func BenchmarkAdminReportFilterAndSummarize(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkConcurrentMixedTraffic(b *testing.B) {
+	setupBenchProxy(b)
+	handler, _ := newBenchHTTPStack(b, nil)
+	lobbyPayload := []byte(`{"client_version":"0.11.0","compatibility_id":"antistatic-v1","port":45860,"local_ips":["192.168.1.2"]}`)
+
+	// Pre-create 16 lobbies with one member each so concurrent goroutines refresh distinct lobbies + hit /health + /events.
+	const numLobbies = 16
+	tokens := make([]string, numLobbies)
+	ips := make([]string, numLobbies)
+	for i := range numLobbies {
+		ips[i] = fmt.Sprintf("198.51.100.%d", 10+i)
+		req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("%s/lobbies/PAR%02d", apiPrefix, i), bytes.NewReader(lobbyPayload))
+		req.RemoteAddr = "127.0.0.1:40000"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", ips[i])
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("seed lobby %d status = %d", i, rec.Code)
+		}
+		var resp lobbyResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			b.Fatal(err)
+		}
+		tokens[i] = resp.Token
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		var rw benchResponseWriter
+		n := 0
+		for pb.Next() {
+			n++
+			rw.reset()
+			switch n % 10 {
+			case 0:
+				req := newBenchRequest(http.MethodGet, "/health", nil, "127.0.0.1:40000", http.Header{})
+				handler.ServeHTTP(&rw, req)
+			case 1:
+				req := newBenchRequest(http.MethodGet, "/events", nil, "127.0.0.1:40000", http.Header{"X-Forwarded-For": {"198.51.100.200"}})
+				handler.ServeHTTP(&rw, req)
+			default:
+				idx := n % numLobbies
+				headers := http.Header{
+					"Content-Type":      {"application/json"},
+					"Authorization":     {"Bearer " + tokens[idx]},
+					"X-Forwarded-For":   {ips[idx]},
+					"X-Forwarded-Proto": {"https"},
+				}
+				req := newBenchRequest(http.MethodPut, fmt.Sprintf("%s/lobbies/PAR%02d", apiPrefix, idx), lobbyPayload, "127.0.0.1:40000", headers)
+				handler.ServeHTTP(&rw, req)
+			}
+			if rw.code != http.StatusOK {
+				b.Errorf("status = %d", rw.code)
+				return
+			}
+		}
+	})
+}
