@@ -4,7 +4,7 @@ name: Deployment
 # restarts, the next run also tests its lobbies and matchmaking.
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
