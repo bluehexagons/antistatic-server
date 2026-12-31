@@ -139,6 +139,8 @@ func (c *selfCheck) lobby(ctx context.Context) (err error) {
 // match has two players look for each other. A claim is what identifies a
 // player's search, both to make it and to cancel it.
 func (c *selfCheck) match(ctx context.Context, claims ...matchmakingCancelRequest) (err error) {
+	// Concurrent probes must each match their own two players.
+	peerVersion := "check-" + rand.Text()
 	type player struct {
 		path, token string
 		claim       matchmakingCancelRequest
@@ -158,7 +160,7 @@ func (c *selfCheck) match(ctx context.Context, claims ...matchmakingCancelReques
 	search := func(i int) (response matchmakingResponse, err error) {
 		claim := players[i].claim
 		err = c.send(ctx, http.MethodPut, players[i].path, players[i].token, matchmakingRequest{
-			clientIdentity: claim.clientIdentity, PeerVersion: "check", Queue: claim.Queue, Port: selfCheckPorts[i],
+			clientIdentity: claim.clientIdentity, PeerVersion: peerVersion, Queue: claim.Queue, Port: selfCheckPorts[i],
 			Metadata: matchmakingMetadata{Character: "Carbon"}, MatchCode: claim.MatchCode,
 			RegistrationToken: claim.RegistrationToken,
 		}, &response)
@@ -173,8 +175,8 @@ func (c *selfCheck) match(ctx context.Context, claims ...matchmakingCancelReques
 	if err != nil {
 		return err
 	}
-	if early.Match != nil {
-		return errors.New("one player was matched alone")
+	if early.Status != "waiting" || early.Match != nil {
+		return fmt.Errorf("the first player should be waiting, got %s", early.Status)
 	}
 	second, err := search(1)
 	if err != nil {
@@ -184,7 +186,7 @@ func (c *selfCheck) match(ctx context.Context, claims ...matchmakingCancelReques
 	if err != nil {
 		return err
 	}
-	if first.Match == nil || second.Match == nil {
+	if first.Status != "matched" || second.Status != "matched" || first.Match == nil || second.Match == nil {
 		return fmt.Errorf("two players were %s and %s", first.Status, second.Status)
 	}
 	if first.Match.ID != second.Match.ID {

@@ -984,12 +984,13 @@ instead of `deploy`. After a rejected release, push a fix and add
 `--retry-build-setup` to the same command.
 
 `check:deployment` tests the public addresses: HTTPS, `/health`, `/events`,
-`security.txt` and STUN. After a restart it repeats the lobby and match tests
-through them, using made-up clients that cannot meet real players. `--current`
-fails unless the servers run this checkout's commit, so pull the deployed branch
-first.
+`security.txt`, STUN, lobbies and matchmaking. The lobby and match tests use
+made-up clients that cannot meet real players. `--current` fails unless the
+servers run this checkout's commit, so pull the deployed branch first.
 
-The manifest also declares this check in `live_checks` to run every hour. Choose
+The manifest also declares this check in `live_checks` to run every hour. It
+remembers a successful lobby and matchmaking check for each server until that
+server restarts. Failed tests repeat on the next run. Choose
 a machine that stays on, other than the server, has this repository checked out
 and is logged in to GitHub as its owner. It then runs the checks of all its
 projects and reports failures to its notification targets:
@@ -1002,8 +1003,9 @@ There, `basaltw manifest live-checks --scheduled` shows the last results. See
 Basaltwater's [release and live checks](https://github.com/bluehexagons/basaltwater/blob/main/docs/services/release-and-live-checks.md).
 To check from GitHub's network, run `gh workflow run deployment.yml`.
 
-The check fails 30 days before `security.txt` expires; any deployment renews it.
-After a failed check, add `--exercise` to repeat the lobby and match tests.
+The check fails when `security.txt` has less than 30 days left. The scheduled
+check also fails if it sees a published file disappear. A deployment with the
+manifest's disclosure settings renews it.
 
 Back up the reports on a schedule instead of before each upgrade. This is saved
 with the setup, so it is only needed once:

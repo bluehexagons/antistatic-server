@@ -5,40 +5,23 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { lookup } from 'node:dns/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage: node scripts/check-deployment.mjs [options] [URL...]
 
-Checks HTTPS, /health, /events, security.txt and STUN. A server that players
-have not yet used since it started also has to host a lobby and make matches,
-with made-up clients that cannot meet real players.
+Checks /health, /events, security.txt when published and STUN. Also hosts a
+lobby and makes matches with made-up clients that cannot meet real players.
 
 With no URL, checks the official servers and their STUN responder.
 
-  --stun HOST:PORT  Check this STUN responder
-  --exercise        Always test lobbies and matchmaking. Use it after a failed check
-  --current         Fail if a server is older than this checkout's HEAD
-  --help            Show this help`;
-
-const { values: options, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    stun: { type: 'string' },
-    exercise: { type: 'boolean', default: false },
-    current: { type: 'boolean', default: false },
-    help: { type: 'boolean', default: false },
-  },
-});
-if (options.help) {
-  console.log(usage);
-  process.exit();
-}
-const official = positionals.length === 0;
-const servers = official
-  ? ['https://mm0.antistaticgame.com', 'https://mm0-beta.antistaticgame.com']
-  : positionals.map((url) => url.replace(/\/+$/u, ''));
-const stunService = options.stun ?? (official ? 'stun.antistaticgame.com:3478' : undefined);
+  --stun HOST:PORT   Check this STUN responder
+  --state-file FILE  Remember successful lobby and matchmaking checks until the server restarts
+  --exercise         Test lobbies and matchmaking even when a success is saved
+  --current          Require the same commit as this checkout's HEAD
+  --help             Show this help`;
 
 const requestTimeoutMs = 10_000;
 // A deployment stops the server for a few seconds, perhaps during a check.
@@ -72,33 +55,42 @@ const git = (...args) =>
     stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
 
-/** Commits in HEAD that a server's build lacks, or null if its commit is not in this checkout. */
-const commitsBehind = (version) => {
-  const revision = /-g([0-9a-f]{7,40})$/u.exec(version)?.[1] ?? `refs/tags/v${version}`;
+const buildCommit = (version) => {
+  const revision = /(?:^|-g)([0-9a-f]{7,40})$/u.exec(version)?.[1] ?? `refs/tags/v${version}`;
   try {
-    return Number(
-      git('rev-list', '--count', `${git('rev-parse', '--verify', `${revision}^{commit}`)}..HEAD`),
-    );
+    return git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`);
   } catch {
     return null;
   }
 };
 
-const checkVersion = (version) => {
-  const behind = commitsBehind(version);
-  const age =
-    behind === null
-      ? 'not a commit in this checkout'
-      : behind === 0
-        ? 'up to date'
+export const checkVersion = (version, requireCurrent) => {
+  assert(typeof version === 'string' && version.length > 0, '/health has no version');
+  const commit = buildCommit(version);
+  const current = commit !== null && commit === git('rev-parse', 'HEAD');
+  let description = 'not a commit in this checkout';
+  if (current) {
+    description = 'up to date';
+  } else if (commit !== null) {
+    const behind = Number(git('rev-list', '--count', `${commit}..HEAD`));
+    description =
+      behind === 0
+        ? 'newer than this checkout'
         : `${behind} commit${behind === 1 ? '' : 's'} behind`;
-  if (options.current) assert.equal(behind, 0, `version ${version} is ${age}`);
-  return `version ${version}, ${age}`;
+  }
+  if (requireCurrent) assert(current, `version ${version} is ${description}`);
+  return `version ${version}, ${description}`;
 };
 
-const checkSecurityTxt = async (server) => {
+const checkSecurityTxt = async (server, previouslyPublished) => {
   const response = await get(`${server}/.well-known/security.txt`);
-  if (response.status === 404) return 'no security.txt';
+  if (response.status === 404) {
+    assert(
+      !previouslyPublished,
+      'security.txt disappeared; check its expiry and deployment settings',
+    );
+    return null;
+  }
   assert.equal(response.status, 200, `security.txt answered ${response.status}`);
   const expires = Date.parse(/^Expires: (.+)$/mu.exec(await response.text())?.[1] ?? '');
   assert(Number.isFinite(expires), 'security.txt has no expiry');
@@ -169,10 +161,17 @@ const exerciseLobby = async (server) => {
 };
 
 const exerciseMatch = async (server, claims) => {
+  // Separate overlapping checks, including retries with a ticket still expiring.
+  const peerVersion = randomID();
   const players = claims.map((claim, i) => ({
     url: `${server}/api/v1/matchmaking/${randomID()}`,
     claim,
-    ticket: { ...claim, port: ports[i], peer_version: 'check', metadata: { character: 'Carbon' } },
+    ticket: {
+      ...claim,
+      port: ports[i],
+      peer_version: peerVersion,
+      metadata: { character: 'Carbon' },
+    },
   }));
   const search = async (player) => {
     const response = await send('PUT', player.url, player.ticket, player.token);
@@ -226,24 +225,25 @@ const exercise = async (server) => {
   ]);
 };
 
-const checkServer = (server) => {
-  let mustExercise = options.exercise;
-  return retry(async () => {
-    const health = await getJSON(`${server}/health`);
-    assert.equal(health.status, 'ok');
-    const results = [checkVersion(health.version)];
-    assert(Array.isArray((await getJSON(`${server}/events`)).events), '/events lists no events');
-    results.push(await checkSecurityTxt(server));
-    // The counts start over with the server, so this runs once after each
-    // restart. The server's own -check before a release makes the first lobby
-    // and two matches. A failed attempt may leave more than that: keep trying.
-    mustExercise ||= health.lobbies_created <= 1 || health.successful_matches <= 2;
-    if (mustExercise) {
-      await exercise(server);
-      results.push('lobby, Quick Play and Match by Code work');
-    }
-    return results;
-  });
+export const checkServer = async (server, { requireCurrent, previous }) => {
+  const health = await getJSON(`${server}/health`);
+  assert.equal(health.status, 'ok');
+  assert(
+    typeof health.start_time === 'string' && Number.isFinite(Date.parse(health.start_time)),
+    '/health has no valid start time',
+  );
+  const messages = [checkVersion(health.version, requireCurrent)];
+  assert(Array.isArray((await getJSON(`${server}/events`)).events), '/events lists no events');
+  const security = await checkSecurityTxt(server, previous?.securityPublished);
+  messages.push(security ?? 'no security.txt');
+  const instance = `${health.version} at ${health.start_time}`;
+  if (instance !== previous?.instance) {
+    await exercise(server);
+    messages.push('lobby, Quick Play and Match by Code work');
+  } else {
+    messages.push('lobby and matchmaking already verified for this server start');
+  }
+  return { messages, observed: { instance, securityPublished: security !== null } };
 };
 
 const magicCookie = 0x2112a442;
@@ -313,16 +313,80 @@ const checkSTUN = async (service) => {
   return results;
 };
 
-const checks = servers.map((server) => [server, checkServer(server)]);
-if (stunService !== undefined)
-  checks.push([`STUN ${stunService}`, retry(() => checkSTUN(stunService))]);
-await Promise.allSettled(checks.map(([, check]) => check));
-for (const [name, check] of checks) {
+const readState = async (file) => {
   try {
-    console.log(`ok    ${name}: ${(await check).join('; ')}`);
+    return new Map(Object.entries(JSON.parse(await readFile(file, 'utf8'))));
   } catch (error) {
-    const cause = error.cause?.message ? ` (${error.cause.message})` : '';
-    console.log(`FAIL  ${name}: ${error.message}${cause}`);
-    process.exitCode = 1;
+    if (error.code !== 'ENOENT') throw error;
+    return new Map();
   }
-}
+};
+
+const saveState = async (file, state) => {
+  await mkdir(dirname(file), { recursive: true });
+  const temporary = `${file}.${randomID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(Object.fromEntries(state))}\n`, { mode: 0o600 });
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+};
+
+const main = async () => {
+  const { values: options, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      stun: { type: 'string' },
+      'state-file': { type: 'string' },
+      exercise: { type: 'boolean' },
+      current: { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
+  });
+  if (options.help) {
+    console.log(usage);
+    return;
+  }
+  const official = positionals.length === 0;
+  const servers = official
+    ? ['https://mm0.antistaticgame.com', 'https://mm0-beta.antistaticgame.com']
+    : positionals.map((url) => url.replace(/\/+$/u, ''));
+  const stunService = options.stun ?? (official ? 'stun.antistaticgame.com:3478' : undefined);
+  const file = options['state-file'];
+  const state = file === undefined ? new Map() : await readState(file);
+  if (options.exercise) {
+    for (const server of servers) {
+      const previous = state.get(server);
+      if (previous) state.set(server, { securityPublished: previous.securityPublished });
+    }
+  }
+  const checks = servers.map((server) => [
+    server,
+    retry(async () => {
+      const { messages, observed } = await checkServer(server, {
+        requireCurrent: options.current,
+        previous: state.get(server),
+      });
+      state.set(server, observed);
+      return messages;
+    }),
+  ]);
+  if (stunService !== undefined)
+    checks.push([`STUN ${stunService}`, retry(() => checkSTUN(stunService))]);
+  const results = await Promise.allSettled(checks.map(([, check]) => check));
+  if (file !== undefined) await saveState(file, state);
+  for (const [i, result] of results.entries()) {
+    const [name] = checks[i];
+    if (result.status === 'fulfilled') {
+      console.log(`ok    ${name}: ${result.value.join('; ')}`);
+    } else {
+      const error = result.reason;
+      const cause = error.cause?.message ? ` (${error.cause.message})` : '';
+      console.log(`FAIL  ${name}: ${error.message}${cause}`);
+      process.exitCode = 1;
+    }
+  }
+};
+
+if (import.meta.main) await main();

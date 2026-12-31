@@ -6,6 +6,7 @@ repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repository_root"
 
 npm run --silent check
+node --test scripts/check-deployment.test.mjs
 unformatted="$(gofmt -l -- *.go)"
 if [[ -n "$unformatted" ]]; then
   printf 'Format these files with gofmt -w:\n%s\n' "$unformatted" >&2

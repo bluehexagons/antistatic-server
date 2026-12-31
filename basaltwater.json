@@ -23,7 +23,12 @@
   ],
   "live_checks": {
     "official": {
-      "argv": ["node", "scripts/check-deployment.mjs"],
+      "argv": [
+        "node",
+        "scripts/check-deployment.mjs",
+        "--state-file",
+        "local-artifacts/deployment-check.json"
+      ],
       "every": "1h",
       "timeout": 300
     }

@@ -28,5 +28,11 @@ jobs:
           # History and tags show how far a server is behind main.
           fetch-depth: 0
 
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
       - name: Check servers
         run: node scripts/check-deployment.mjs --exercise
