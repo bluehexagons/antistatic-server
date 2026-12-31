@@ -11,7 +11,9 @@
       "port": "auto",
       "public_udp": [{ "port": 3478, "hostname": "stun.antistaticgame.com" }],
       "runtime_env": {
-        "ANTISTATIC_DATA_DIR": "{{data_dir}}"
+        "ANTISTATIC_DATA_DIR": "{{data_dir}}",
+        "ANTISTATIC_SECURITY_CONTACT": "mailto:security@antistaticgame.com",
+        "ANTISTATIC_SECURITY_EXPIRES": "2027-12-01T00:00:00Z"
       },
       "health": "/health"
     }
