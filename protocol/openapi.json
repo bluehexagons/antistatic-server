@@ -388,7 +388,9 @@
         "additionalProperties": false,
         "required": ["players_waiting"],
         "properties": {
-          "players_waiting": { "type": "integer", "minimum": 0 },
+          "players_waiting": { "type": "integer", "minimum": 0, "description": "Players searching in this queue with the same client_version and peer_version, including this one while it searches." },
+          "other_version_players_waiting": { "type": "integer", "minimum": 0, "description": "Players searching in this queue, or for this player's match code, who cannot be matched because their client_version or peer_version differs. Omitted when there are none." },
+          "newer_version_players_waiting": { "type": "integer", "minimum": 0, "description": "The part of other_version_players_waiting on a later MAJOR.MINOR.PATCH client_version. Updating the game can match this player with them. Clients report their own versions, so treat it as a hint. Omitted when there are none." },
           "own_wait_ms": { "type": "integer", "minimum": 0 },
           "oldest_wait_ms": { "type": "integer", "minimum": 0 },
           "queue_attempt_count": { "type": "integer", "minimum": 0 },

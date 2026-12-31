@@ -751,6 +751,14 @@ Queue responses may also include cumulative `queue_attempt_count`,
 `queue_cancellation_count`, and `queue_expiration_count` for that queue. These
 are aggregate counters and do not identify other players.
 
+Players on different game versions are never matched, because their games would
+not stay in step. While a ticket is waiting, `other_version_players_waiting`
+counts the players in the same queue, or the friend with the reciprocal match
+code, that only a different client or peer version keeps apart.
+`newer_version_players_waiting` is the part of them on a later `X.Y.Z` client
+version, so the game can suggest an update. Both are omitted when zero. The
+versions themselves are not sent, because any client can claim any version.
+
 A matchmaking `PUT` may include `?wait=N` to wait up to `N` seconds for a match before returning a waiting response. Values are clamped to 10 seconds, and the request returns early when the ticket is matched or the client disconnects.
 
 ### Account-backed quick play
@@ -1076,6 +1084,9 @@ matchmaking state, search more of them; a failure names its seed:
 ```bash
 go test -run TestMatchmakingSimulation . -simulation-seeds 1000
 ```
+
+To use more processor cores, run several of these at once with different
+`-simulation-first-seed` values.
 
 On Windows x64, run the same checks from a full checkout in PowerShell. Use a
 shell with Clang and the Windows SDK available for the race tests.

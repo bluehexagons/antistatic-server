@@ -47,6 +47,11 @@ Changing either version on a ticket returns 409. Cancellation, reports and
 code ownership use the existing ticket and lease credentials. Deploy the
 updated server first. Older strict decoders reject the new field.
 
+While a ticket waits, `queue.other_version_players_waiting` and
+`queue.newer_version_players_waiting` count players that only a different version
+keeps from matching. Both are optional hints: servers omit them when they are zero,
+and older servers never send them.
+
 For Match by Code, persist a random 256-bit `match_code.self_tag_token` before
 the initial PUT. An unleased tag adopts that secret. Retrying the same ticket
 and tag pair with the secret recovers the original response if it was lost;

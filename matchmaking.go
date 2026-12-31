@@ -205,6 +205,11 @@ type matchmakingQueueResponse struct {
 	MatchFailureCount      int64 `json:"match_connection_failure_count,omitempty"`
 	QueueCancellationCount int64 `json:"queue_cancellation_count,omitempty"`
 	QueueExpirationCount   int64 `json:"queue_expiration_count,omitempty"`
+	// Players this one could meet if their game versions matched, and how many
+	// of those are on a later release. Clients choose the version they send, so
+	// it is only counted here and never repeated to another player.
+	OtherVersionPlayersWaiting int `json:"other_version_players_waiting,omitempty"`
+	NewerVersionPlayersWaiting int `json:"newer_version_players_waiting,omitempty"`
 }
 
 type matchmakingResponse struct {
@@ -564,13 +569,40 @@ type waitingQueueSnapshot struct {
 	oldestWaitMs   int64
 }
 
-func (h *lobbyHandler) matchmakingQueueResponseFromSnapshotLocked(queueKey matchmakingPool, snap waitingQueueSnapshot) *matchmakingQueueResponse {
+// otherVersionsWaitingLocked counts the players that only their game version
+// keeps from being matched with a searching ticket.
+func (h *lobbyHandler) otherVersionsWaitingLocked(ticket *MatchmakingTicket, now time.Time) (others, newer int) {
+	if ticket.MatchedID != "" {
+		return 0, 0
+	}
+	own := ticket.pool()
+	timeout := h.Config.Timeouts.MatchmakingTicket.Duration()
+	for pool := range h.waitingBuilds[own.search()] {
+		if pool == own {
+			continue
+		}
+		count := 0
+		for _, other := range h.Waiting[pool] {
+			if other.waiting(now, timeout) && !ticket.sharesEndpoint(other) && ticket.tagMatches(other) {
+				count++
+			}
+		}
+		others += count
+		if newerClientVersion(pool.ClientVersion, own.ClientVersion) {
+			newer += count
+		}
+	}
+	return others, newer
+}
+
+func (h *lobbyHandler) matchmakingQueueResponseFromSnapshotLocked(ticket *MatchmakingTicket, snap waitingQueueSnapshot, now time.Time) *matchmakingQueueResponse {
 	response := &matchmakingQueueResponse{
 		PlayersWaiting: snap.playersWaiting,
 		OwnWaitMs:      snap.ownWaitMs,
 		OldestWaitMs:   snap.oldestWaitMs,
 	}
-	if stats := h.Queues[queueKey]; stats != nil {
+	response.OtherVersionPlayersWaiting, response.NewerVersionPlayersWaiting = h.otherVersionsWaitingLocked(ticket, now)
+	if stats := h.Queues[ticket.pool()]; stats != nil {
 		response.QueueAttemptCount = stats.Attempts
 		response.MatchCount = stats.Matches
 		if stats.Matches > 0 {
@@ -600,7 +632,7 @@ func (h *lobbyHandler) matchmakingQueueResponseLocked(ticket *MatchmakingTicket,
 		}
 	}
 
-	return h.matchmakingQueueResponseFromSnapshotLocked(queueKey, snap)
+	return h.matchmakingQueueResponseFromSnapshotLocked(ticket, snap, now)
 }
 
 func (h *lobbyHandler) matchmakingTicketResponseWithQueueLocked(status string, ticket *MatchmakingTicket, queue *matchmakingQueueResponse, now time.Time) *matchmakingResponse {
@@ -804,7 +836,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 			return h.matchmakingTicketResponseWithQueueLocked(
 				"waiting",
 				existing,
-				h.matchmakingQueueResponseFromSnapshotLocked(pool, snap),
+				h.matchmakingQueueResponseFromSnapshotLocked(existing, snap, now),
 				now,
 			), http.StatusOK
 		}
@@ -888,7 +920,7 @@ func (h *lobbyHandler) refreshOrCreateMatchmakingTicketLocked(ticketID string, p
 		return h.matchmakingTicketResponseWithQueueLocked(
 			"waiting",
 			ticket,
-			h.matchmakingQueueResponseFromSnapshotLocked(pool, snap),
+			h.matchmakingQueueResponseFromSnapshotLocked(ticket, snap, now),
 			now,
 		), http.StatusOK
 	}
@@ -1349,6 +1381,11 @@ func (h *lobbyHandler) addWaitingTicketLocked(ticket *MatchmakingTicket) {
 	queueKey := ticket.pool()
 	if h.Waiting[queueKey] == nil {
 		h.Waiting[queueKey] = make(map[string]*MatchmakingTicket)
+		search := queueKey.search()
+		if h.waitingBuilds[search] == nil {
+			h.waitingBuilds[search] = make(map[matchmakingPool]struct{})
+		}
+		h.waitingBuilds[search][queueKey] = struct{}{}
 	}
 	h.Waiting[queueKey][ticket.ID] = ticket
 }
@@ -1362,6 +1399,11 @@ func (h *lobbyHandler) removeWaitingTicketLocked(ticket *MatchmakingTicket) {
 	delete(waiting, ticket.ID)
 	if len(waiting) == 0 {
 		delete(h.Waiting, queueKey)
+		search := queueKey.search()
+		delete(h.waitingBuilds[search], queueKey)
+		if len(h.waitingBuilds[search]) == 0 {
+			delete(h.waitingBuilds, search)
+		}
 	}
 }
 

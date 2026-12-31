@@ -3,6 +3,6 @@
   "ticket": "TicketA",
   "endpoints": [{ "ip": "198.51.100.10", "port": 45860 }],
   "token": "owner-token",
-  "queue": { "players_waiting": 1 },
+  "queue": { "players_waiting": 1, "other_version_players_waiting": 3, "newer_version_players_waiting": 2 },
   "events": []
 }

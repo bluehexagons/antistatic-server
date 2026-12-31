@@ -1,6 +1,10 @@
 package main
 
-import "time"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 // matchmakingMetadata is the deliberately small game-specific part of the
 // otherwise generic peer-introduction contract. Source-level adaptations can
@@ -48,6 +52,48 @@ type matchmakingPool struct {
 
 func (t *MatchmakingTicket) pool() matchmakingPool {
 	return matchmakingPool{t.Version, t.ClientVersion, t.PeerVersion, t.Queue}
+}
+
+// matchmakingSearch is a queue across all game builds. Its players would meet if
+// they had the same one.
+type matchmakingSearch struct {
+	CompatibilityID string
+	Queue           string
+}
+
+func (p matchmakingPool) search() matchmakingSearch {
+	return matchmakingSearch{p.CompatibilityID, p.Queue}
+}
+
+// newerClientVersion compares released versions such as 0.11.3. Anything else,
+// such as a development build, is neither newer nor older.
+func newerClientVersion(version, than string) bool {
+	a, ok := parseReleaseVersion(version)
+	b, comparable := parseReleaseVersion(than)
+	if !ok || !comparable {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return false
+}
+
+func parseReleaseVersion(version string) (parts [3]uint64, ok bool) {
+	fields := strings.Split(version, ".")
+	if len(fields) != len(parts) {
+		return parts, false
+	}
+	for i, field := range fields {
+		part, err := strconv.ParseUint(field, 10, 32)
+		if err != nil {
+			return parts, false
+		}
+		parts[i] = part
+	}
+	return parts, true
 }
 
 // ticketsCompatible contains the game-facing compatibility policy. Keeping it

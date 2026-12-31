@@ -62,6 +62,10 @@ func validContractMatchmakingResponse(response matchmakingResponse) bool {
 			return false
 		}
 	}
+	if queue := response.Queue; queue != nil && (queue.NewerVersionPlayersWaiting > queue.OtherVersionPlayersWaiting ||
+		response.Status == "matched" && queue.OtherVersionPlayersWaiting > 0) {
+		return false
+	}
 	if response.Status == "waiting" || response.Status == "canceled" {
 		return response.Match == nil && (response.Status == "canceled" || len(response.Endpoints) > 0)
 	}
@@ -109,6 +113,9 @@ func TestSharedProtocolResponseFixtures(t *testing.T) {
 		readProtocolFixture(t, fixture, &response)
 		if !validContractMatchmakingResponse(response) {
 			t.Fatalf("valid matchmaking fixture %s rejected: %#v", fixture, response)
+		}
+		if response.Status == "waiting" && (response.Queue.OtherVersionPlayersWaiting != 3 || response.Queue.NewerVersionPlayersWaiting != 2) {
+			t.Fatalf("waiting fixture lost its version counts: %#v", response.Queue)
 		}
 	}
 

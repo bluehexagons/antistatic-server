@@ -112,6 +112,8 @@ export type MatchmakingMatch = {
 
 export type MatchmakingQueue = {
   players_waiting: number;
+  other_version_players_waiting?: number;
+  newer_version_players_waiting?: number;
   own_wait_ms?: number;
   oldest_wait_ms?: number;
   queue_attempt_count?: number;

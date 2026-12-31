@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-var simulationSeeds = flag.Int("simulation-seeds", 5, "histories for TestMatchmakingSimulation to try")
+var (
+	simulationSeeds     = flag.Int("simulation-seeds", 5, "histories for TestMatchmakingSimulation to try")
+	simulationFirstSeed = flag.Int("simulation-first-seed", 0, "seed of the first history, to share a long search between processes")
+)
 
 // TestMatchmakingSimulation has a few clients send random requests while they
 // share tickets, codes, and secrets, so that retries, takeovers, cancellations,
@@ -37,7 +40,8 @@ func TestMatchmakingSimulation(t *testing.T) {
 		http.MethodPost:   contract.Paths[apiPrefix+"/matchmaking/{ticket}/outcome"].Post.Responses,
 	}
 	seen := make(map[string]int)
-	for seed := range *simulationSeeds {
+	for i := range *simulationSeeds {
+		seed := *simulationFirstSeed + i
 		synctest.Test(t, func(t *testing.T) {
 			s := &matchmakingSimulation{
 				t: t, random: rand.New(rand.NewPCG(uint64(seed), 0)), documented: documented,
@@ -50,7 +54,7 @@ func TestMatchmakingSimulation(t *testing.T) {
 		}
 	}
 	// A change that stops the requests from getting anywhere must not pass.
-	for _, outcome := range []string{"waiting", "matched", "canceled", "PUT 403", "PUT 404", "PUT 409", "PUT 503", "DELETE 204", "DELETE 403", "POST 200", "POST 409"} {
+	for _, outcome := range []string{"waiting", "matched", "canceled", "newer version", "PUT 403", "PUT 404", "PUT 409", "PUT 503", "DELETE 204", "DELETE 403", "POST 200", "POST 409"} {
 		if *simulationSeeds >= 5 && seen[outcome] == 0 {
 			t.Errorf("no request ended in %q; saw %v", outcome, seen)
 		}
@@ -175,7 +179,7 @@ func (s *matchmakingSimulation) nextRequest() func() {
 	queue := s.pick("default", "default", matchCodeQueue, matchCodeQueue, accountMatchmakingQueue)
 	ticket := s.pick("Ticket1", "Ticket2", "Ticket3", "Ticket4", "Ticket"+strconv.Itoa(s.random.IntN(1000)))
 	target := "https://relay.example" + apiPrefix + "/matchmaking/" + ticket
-	identity := clientIdentity{s.pick("1.0", "1.0", "1.0", "1.1"), s.server.Config.Service.CompatibilityID}
+	identity := clientIdentity{s.pick("1.0.0", "1.0.0", "1.0.0", "1.1.0"), s.server.Config.Service.CompatibilityID}
 
 	var claim *matchmakingTagPair
 	if queue == matchCodeQueue {
@@ -255,6 +259,9 @@ func (s *matchmakingSimulation) record(r *http.Request, body []byte, w *httptest
 		s.t.Errorf("response does not match the contract: %v, %s", err, w.Body)
 	}
 	s.seen[response.Status]++
+	if response.Queue != nil && response.Queue.NewerVersionPlayersWaiting > 0 {
+		s.seen["newer version"]++
+	}
 	s.tokens[tokenKey] = append(s.tokens[tokenKey], response.Token)
 }
 
@@ -323,6 +330,20 @@ func matchmakingInconsistencyLocked(h *lobbyHandler) error {
 		if searching -= len(waiting); len(waiting) == 0 {
 			return fmt.Errorf("pool %v is empty but still listed", pool)
 		}
+	}
+	builds := 0
+	for search, pools := range h.waitingBuilds {
+		if builds += len(pools); len(pools) == 0 {
+			return fmt.Errorf("queue %v has no versions but is still listed", search)
+		}
+		for pool := range pools {
+			if pool.search() != search || h.Waiting[pool] == nil {
+				return fmt.Errorf("queue %v lists pool %v, which is not waiting in it", search, pool)
+			}
+		}
+	}
+	if builds != len(h.Waiting) {
+		return fmt.Errorf("%d waiting pools, but %d listed by queue", len(h.Waiting), builds)
 	}
 	if searching != 0 {
 		return fmt.Errorf("waiting pools and searching tickets differ by %d", searching)

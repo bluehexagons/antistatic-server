@@ -462,6 +462,7 @@ type lobbyHandler struct {
 	Tickets              map[string]*MatchmakingTicket
 	reportTickets        list.List // Report-only tickets, longest retained first.
 	Waiting              map[matchmakingPool]map[string]*MatchmakingTicket
+	waitingBuilds        map[matchmakingSearch]map[matchmakingPool]struct{} // The pools in Waiting by queue.
 	Matches              map[string]*Match
 	Queues               map[matchmakingPool]*MatchmakingQueue
 	queueOrder           list.List // Matchmaking queues ordered by lastActive, oldest first.
@@ -489,6 +490,7 @@ func newLobbyHandler(config Config) *lobbyHandler {
 		Lobbies:        make(map[string]*Lobby),
 		Tickets:        make(map[string]*MatchmakingTicket),
 		Waiting:        make(map[matchmakingPool]map[string]*MatchmakingTicket),
+		waitingBuilds:  make(map[matchmakingSearch]map[matchmakingPool]struct{}),
 		Matches:        make(map[string]*Match),
 		Queues:         make(map[matchmakingPool]*MatchmakingQueue),
 		TagLeases:      make(map[string]*MatchmakingTagLease),
