@@ -150,11 +150,11 @@ func TestSharedProtocolRequestAndServiceFixtures(t *testing.T) {
 	if _, _, ok := normalizeMatchmakingTags(matchmaking.MatchCode, matchmaking.Queue); !ok || !validateMatchmakingCharacter(matchmaking.Metadata.Character) {
 		t.Fatalf("valid matchmaking request rejected: %#v", matchmaking)
 	}
-	if matchmaking.PeerVersion == "" || !validPeerVersion.MatchString(matchmaking.PeerVersion) {
+	if matchmaking.PeerVersion == "" || !validatePeerVersion(matchmaking.PeerVersion) {
 		t.Fatalf("expected valid peer version, got %q", matchmaking.PeerVersion)
 	}
 	var badRevision matchmakingRequest
-	if status := decodeProtocolFixtureStrict(t, "invalid/matchmaking-request-bad-peer-version.json", &badRevision); status != 0 || validPeerVersion.MatchString(badRevision.PeerVersion) {
+	if status := decodeProtocolFixtureStrict(t, "invalid/matchmaking-request-bad-peer-version.json", &badRevision); status != 0 || validatePeerVersion(badRevision.PeerVersion) {
 		t.Fatal("invalid peer version fixture should fail validation")
 	}
 	if status := decodeProtocolFixtureStrict(t, "invalid/matchmaking-request-extra-metadata.json", &matchmaking); status != http.StatusBadRequest {

@@ -1,9 +1,6 @@
 package main
 
-import (
-	"regexp"
-	"time"
-)
+import "time"
 
 // matchmakingMetadata is the deliberately small game-specific part of the
 // otherwise generic peer-introduction contract. Source-level adaptations can
@@ -27,8 +24,6 @@ func validateMatchmakingCharacter(character string) bool {
 }
 
 // An omitted revision belongs to the legacy pool for that package version.
-var validPeerVersion = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,128}$`)
-
 func validatePeerVersion(version string) bool {
 	if len(version) > 128 {
 		return false

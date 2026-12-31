@@ -433,8 +433,15 @@ func TestSecurityHeadersOmitCORSForIngestionRoutes(t *testing.T) {
 	}
 }
 
+func newTestHTTPHandler(t *testing.T, app http.Handler) http.Handler {
+	t.Helper()
+	limiter := newRateLimiter(60, 120, time.Minute)
+	t.Cleanup(limiter.Stop)
+	return newHTTPHandler(app, limiter, &httpTraffic{})
+}
+
 func TestRequestIDMiddleware(t *testing.T) {
-	handler := requestIDMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := newTestHTTPHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if getRequestID(r) == "" {
 			t.Error("Request ID should not be empty")
 		}
@@ -451,7 +458,7 @@ func TestRequestIDMiddleware(t *testing.T) {
 
 func TestRequestIDMiddlewareWithExisting(t *testing.T) {
 	existingID := "test-id-123"
-	handler := requestIDMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := newTestHTTPHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if getRequestID(r) != existingID {
 			t.Errorf("Request ID = %q, want %q", getRequestID(r), existingID)
 		}
@@ -469,7 +476,7 @@ func TestRequestIDMiddlewareWithExisting(t *testing.T) {
 
 func TestRequestIDMiddlewareRejectsUnsafeExistingID(t *testing.T) {
 	existingID := "bad\nid"
-	handler := requestIDMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := newTestHTTPHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if getRequestID(r) == existingID {
 			t.Error("unsafe request ID should be replaced")
 		}
@@ -658,6 +665,8 @@ func TestASCIIValidatorsMatchOriginalPatterns(t *testing.T) {
 	charRe := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _\-\.]{0,63}$`)
 	verRe := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,31}$`)
 
+	peerVersionRe := regexp.MustCompile(`^[A-Za-z0-9_./-]{0,128}$`)
+
 	samples := []string{
 		"", "a", "A", "0", "-", "_", ".", " ", "/", "a b", " a", "a/b", "ABCD", "ABCD1234",
 		"ABCD12345", "abcd", "ABC!", "0.11.0", "0.11.0/r1", "antistatic-v1",
@@ -685,7 +694,7 @@ func TestASCIIValidatorsMatchOriginalPatterns(t *testing.T) {
 		if got, want := validateVersion(s), verRe.MatchString(s); got != want {
 			t.Errorf("validateVersion(%q) = %v, want %v", s, got, want)
 		}
-		if got, want := validatePeerVersion(s), validPeerVersion.MatchString(s); got != want {
+		if got, want := validatePeerVersion(s), peerVersionRe.MatchString(s); got != want {
 			t.Errorf("validatePeerVersion(%q) = %v, want %v", s, got, want)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -336,10 +337,10 @@ func BenchmarkMatchmakingQueueStatsEviction(b *testing.B) {
 func BenchmarkSTUNHandlePacket(b *testing.B) {
 	for _, tc := range []struct {
 		name string
-		addr *net.UDPAddr
+		addr netip.AddrPort
 	}{
-		{"IPv4", &net.UDPAddr{IP: net.IPv4(198, 51, 100, 10), Port: 45860}},
-		{"IPv6", &net.UDPAddr{IP: net.ParseIP("2001:db8:abcd:1200::10"), Port: 45860}},
+		{"IPv4", netip.MustParseAddrPort("198.51.100.10:45860")},
+		{"IPv6", netip.MustParseAddrPort("[2001:db8:abcd:1200::10]:45860")},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			// Measure packet validation + rate limiting + response construction (excluding kernel UDP syscall noise).
@@ -349,14 +350,15 @@ func BenchmarkSTUNHandlePacket(b *testing.B) {
 			binary.BigEndian.PutUint16(packet[0:2], stunBindingRequestType)
 			binary.BigEndian.PutUint32(packet[4:8], stunMagicCookie)
 			copy(packet[8:], "0123456789ab")
+			var respBuf [stunMaxResponseLength]byte
 
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				if !limiter.allow(tc.addr.IP.String()) {
+				if !limiter.allowAddr(tc.addr.Addr()) {
 					b.Fatal("rate limited")
 				}
-				resp, ok := buildBindingSuccess(packet[8:stunHeaderLength], tc.addr)
+				resp, ok := writeBindingSuccessAddrPort(respBuf[:], packet[8:stunHeaderLength], tc.addr)
 				if !ok || len(resp) < stunHeaderLength {
 					b.Fatal("failed")
 				}

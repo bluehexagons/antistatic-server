@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -223,18 +224,18 @@ func TestStunValidatesMessageAndAttributeLengths(t *testing.T) {
 
 func TestStunRejectsInvalidPeerAddresses(t *testing.T) {
 	txn := make([]byte, stunTransactionIDLength)
-	for _, addr := range []*net.UDPAddr{
-		nil,
-		{Port: 1234},
-		{IP: net.IPv4(127, 0, 0, 1), Port: 0},
-		{IP: net.IPv4(127, 0, 0, 1), Port: 70000},
-		{IP: net.IPv4zero, Port: 1234},
-		{IP: net.IPv6unspecified, Port: 1234},
-		{IP: net.IPv4(224, 0, 0, 1), Port: 1234},
-		{IP: net.ParseIP("ff02::1"), Port: 1234},
+	for _, addr := range []netip.AddrPort{
+		{},
+		netip.MustParseAddrPort("127.0.0.1:0"),
+		netip.MustParseAddrPort("0.0.0.0:1234"),
+		netip.MustParseAddrPort("[::ffff:0.0.0.0]:1234"),
+		netip.MustParseAddrPort("[::]:1234"),
+		netip.MustParseAddrPort("224.0.0.1:1234"),
+		netip.MustParseAddrPort("[ff02::1]:1234"),
 	} {
-		if _, ok := buildBindingSuccess(txn, addr); ok {
-			t.Errorf("buildBindingSuccess(%v) succeeded, want false", addr)
+		var response [stunMaxResponseLength]byte
+		if _, ok := writeBindingSuccessAddrPort(response[:], txn, addr); ok {
+			t.Errorf("writeBindingSuccessAddrPort(%v) succeeded, want false", addr)
 		}
 	}
 }

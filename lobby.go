@@ -37,32 +37,8 @@ func (l *Lobby) SnapshotFor(requesterIP string) *LobbySnapshot {
 
 func (l *Lobby) snapshotForLocked(requesterIP string) *LobbySnapshot {
 	views := make([]MemberView, len(l.Members))
-	totalEndpoints := 0
-	for _, m := range l.Members {
-		totalEndpoints += len(m.Endpoints)
-	}
-	endpoints := make([]Endpoint, 0, totalEndpoints)
 	for i, m := range l.Members {
-		v := MemberView{}
-		if len(m.Endpoints) > 0 {
-			start := len(endpoints)
-			endpoints = append(endpoints, m.Endpoints...)
-			v.Endpoints = endpoints[start:len(endpoints):len(endpoints)]
-		}
-		if requesterIP != "" && (len(m.LocalIPs) > 0 || len(m.LocalEndpoints) > 0) {
-			for _, e := range m.Endpoints {
-				if e.IP == requesterIP {
-					if len(m.LocalIPs) > 0 {
-						v.LocalIPs = append([]string(nil), m.LocalIPs...)
-					}
-					if len(m.LocalEndpoints) > 0 {
-						v.LocalEndpoints = append([]Endpoint(nil), m.LocalEndpoints...)
-					}
-					break
-				}
-			}
-		}
-		views[i] = v
+		views[i] = m.View(requesterIP)
 	}
 
 	return &LobbySnapshot{
@@ -140,16 +116,10 @@ func (l *Lobby) checkInLocked(ip string, port int, token string, localIPs []stri
 	return memberToken, nil
 }
 
-// CheckOut removes the member that owns token. The token, rather than the
+// checkOutLocked removes the member that owns token. The token, rather than the
 // request's current public endpoint, is authoritative: a dual-stack client may
 // leave over a different address family than the one that created its member,
 // and NAT mappings can change between check-in and checkout.
-func (l *Lobby) CheckOut(token string) error {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	return l.checkOutLocked(token)
-}
-
 func (l *Lobby) checkOutLocked(token string) error {
 	if token == "" {
 		return errLobbyMemberTokenMismatch

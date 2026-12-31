@@ -93,21 +93,6 @@ func generateRequestID() string {
 	return string(dst[:])
 }
 
-func requestIDMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var requestID string
-		if values := r.Header["X-Request-Id"]; len(values) > 0 {
-			requestID = values[0]
-		}
-		if !validRequestID(requestID) {
-			requestID = generateRequestID()
-		}
-		w.Header()["X-Request-Id"] = []string{requestID}
-		ctx := context.WithValue(r.Context(), requestIDKey, requestID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
 func validRequestID(id string) bool {
 	if id == "" || len(id) > maxRequestIDLength {
 		return false
@@ -227,16 +212,6 @@ func isIngestionPath(p string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func withTimeout(timeout time.Duration) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx, cancel := context.WithTimeout(r.Context(), timeout)
-			defer cancel()
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
 	}
 }
 

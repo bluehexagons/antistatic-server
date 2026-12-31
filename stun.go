@@ -137,7 +137,8 @@ func (s *stunServer) handlePacketAddrPort(b []byte, raddr netip.AddrPort, respBu
 }
 
 // writeBindingSuccessAddrPort writes a STUN Binding Success response into dst,
-// returning the populated slice. dst must be at least stunMaxResponseLength bytes.
+// returning the populated slice. Its single XOR-MAPPED-ADDRESS attribute reflects
+// raddr back to the caller (RFC 5389 §15.2). dst must be at least stunMaxResponseLength bytes.
 func writeBindingSuccessAddrPort(dst []byte, txn []byte, raddr netip.AddrPort) ([]byte, bool) {
 	if len(txn) != stunTransactionIDLength || !raddr.IsValid() || raddr.Port() == 0 {
 		return nil, false
@@ -190,27 +191,6 @@ func writeBindingSuccessAddrPort(dst []byte, txn []byte, raddr netip.AddrPort) (
 			body[8+i] = ip6[4+i] ^ txn[i]
 		}
 	}
-	return out, true
-}
-
-// buildBindingSuccess constructs a STUN Binding Success response containing a
-// single XOR-MAPPED-ADDRESS attribute that reflects raddr back to the caller
-// (per RFC 5389 §15.2).
-func buildBindingSuccess(txn []byte, raddr *net.UDPAddr) ([]byte, bool) {
-	if raddr == nil || raddr.IP == nil || raddr.Port <= 0 || raddr.Port > 65535 {
-		return nil, false
-	}
-	addr, ok := netip.AddrFromSlice(raddr.IP)
-	if !ok {
-		return nil, false
-	}
-	var buf [stunMaxResponseLength]byte
-	resp, ok := writeBindingSuccessAddrPort(buf[:], txn, netip.AddrPortFrom(addr, uint16(raddr.Port)))
-	if !ok {
-		return nil, false
-	}
-	out := make([]byte, len(resp))
-	copy(out, resp)
 	return out, true
 }
 
