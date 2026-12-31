@@ -1,0 +1,33 @@
+name: Deployment
+
+# Checks the official servers from outside their network. After a server
+# restarts, the next run also tests its lobbies and matchmaking.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployment
+
+jobs:
+  check:
+    name: Check official servers
+    # Forks have servers of their own.
+    if: github.repository == 'bluehexagons/antistatic-server'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # History and tags show how far a server is behind main.
+          fetch-depth: 0
+
+      - name: Check servers
+        run: node scripts/check-deployment.mjs

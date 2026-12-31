@@ -962,20 +962,39 @@ and owns the public STUN socket on UDP 3478. The hostname
 `stun.antistaticgame.com` needs DNS-only A/AAAA records pointing to that host.
 Allow UDP 3478 in the provider firewall as well as on the host.
 
-To update it:
+Upgrades run from the machine that holds the saved Basaltwater setup:
 
-1. Record the current deployment and back up its data directory. To try the new
-   binary beside it, use a private HTTP port, another data directory and
-   `-stun-port 0`, since the running process owns UDP 3478. Follow the
-   [proxy setup](#reverse-proxy-setup) and verify `/health` and `/events`.
-2. Deploy, and check the service logs: a failed STUN bind prevents startup.
-   Restarting clears lobbies, tickets and code leases.
-3. Verify the expected build in `https://mm0.antistaticgame.com/health` and
-   exercise the public UDP responder from another network. With two matching
-   clients using default settings, test lobby registration and removal, Quick
-   Play, Match by Code, Results and rematch.
-4. If validation fails, pause new registrations and restore the previous
-   deployment. Verify UDP ownership again.
+```bash
+basaltw deploy HOST --yes
+npm run check:deployment -- --current
+```
+
+`deploy` fetches the configured branch of every instance on `HOST`, builds it
+next to the running server and swaps it in. If the new server cannot bind its
+ports or answer `/health`, Basaltwater puts the previous release back. Data stays
+in place, and the previous release can read what the new one wrote. The restart
+clears lobbies, tickets and code leases, so prefer a quiet hour.
+
+`check:deployment` tests the public addresses: HTTPS, `/health`, `/events`,
+`security.txt` and STUN. After a restart it also hosts a lobby and makes a Quick
+Play and a Match by Code match, using made-up clients that cannot meet real
+players. `--current` fails unless the servers run this checkout's commit, so pull
+the deployed branch first.
+
+The [Deployment workflow](.github/workflows/deployment.yml) runs the same check
+every hour, and GitHub emails whoever last changed its schedule when it fails. It also fails 30 days
+before `security.txt` expires; any deployment renews it. GitHub pauses scheduled
+workflows after 60 days without a commit.
+
+Back up the reports on a schedule instead of before each upgrade. This is saved
+with the setup, so it is only needed once:
+
+```bash
+basaltw patch HOST --backup /var/www/.basaltwater_shared /srv/backups/deployments daily keep=14
+```
+
+Results and rematches happen between the players' games and need two clients.
+Antistatic's own tests cover them against the server version it pins.
 
 ### Several instances on one host
 
@@ -1087,6 +1106,9 @@ go test -run TestMatchmakingSimulation . -simulation-seeds 1000
 
 To use more processor cores, run several of these at once with different
 `-simulation-first-seed` values.
+
+`npm run check:deployment -- --stun HOST:PORT URL` checks a running server of your
+own from the outside. CI runs it against the container image.
 
 On Windows x64, run the same checks from a full checkout in PowerShell. Use a
 shell with Clang and the Windows SDK available for the race tests.

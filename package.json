@@ -20,6 +20,7 @@
   },
   "scripts": {
     "generate": "node scripts/generate-protocol-types.mjs",
+    "check:deployment": "node scripts/check-deployment.mjs",
     "check": "node scripts/check-protocol-schema.mjs && node scripts/generate-protocol-types.mjs --check && tsc --noEmit -p protocol/tsconfig.json && npm run lint && npm run format:check",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
