@@ -16,15 +16,16 @@ import (
 	"time"
 )
 
-func TestPrimaryDeploymentOwnsSTUN(t *testing.T) {
+func TestPrimaryDeploymentOwnsSTUNAndChecksItself(t *testing.T) {
 	raw, err := os.ReadFile("basaltwater.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var manifest struct {
 		Components []struct {
-			Exec      string
-			PublicUDP []struct {
+			Exec         string
+			ReleaseCheck string `json:"release_check"`
+			PublicUDP    []struct {
 				Port     int
 				Hostname string
 			} `json:"public_udp"`
@@ -43,6 +44,10 @@ func TestPrimaryDeploymentOwnsSTUN(t *testing.T) {
 	if udp.Hostname != "stun.antistaticgame.com" || udp.Port != 3478 ||
 		i < 0 || i+1 >= len(args) || args[i+1] != "{{udp_"+strconv.Itoa(udp.Port)+"}}" {
 		t.Fatalf("STUN listener and firewall declaration disagree: %+v", service)
+	}
+	check := strings.Fields(service.ReleaseCheck)
+	if len(check) != 3 || check[0] != args[0] || check[1] != "-check" || check[2] != "http://127.0.0.1:{{port}}" {
+		t.Errorf("each release must check itself before it serves players: %q", service.ReleaseCheck)
 	}
 }
 

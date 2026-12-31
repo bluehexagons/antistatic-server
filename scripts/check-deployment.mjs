@@ -10,9 +10,9 @@ import { parseArgs } from 'node:util';
 
 const usage = `Usage: node scripts/check-deployment.mjs [options] [URL...]
 
-Checks HTTPS, /health, /events, security.txt and STUN. A server that has not
-yet hosted a lobby and made a match since it started also has to do both, with
-made-up clients that cannot meet real players.
+Checks HTTPS, /health, /events, security.txt and STUN. A server that players
+have not yet used since it started also has to host a lobby and make matches,
+with made-up clients that cannot meet real players.
 
 With no URL, checks the official servers and their STUN responder.
 
@@ -235,8 +235,9 @@ const checkServer = (server) => {
     assert(Array.isArray((await getJSON(`${server}/events`)).events), '/events lists no events');
     results.push(await checkSecurityTxt(server));
     // The counts start over with the server, so this runs once after each
-    // restart. A failed attempt may leave them above zero: keep trying.
-    mustExercise ||= health.lobbies_created === 0 || health.successful_matches === 0;
+    // restart. The server's own -check before a release makes the first lobby
+    // and two matches. A failed attempt may leave more than that: keep trying.
+    mustExercise ||= health.lobbies_created <= 1 || health.successful_matches <= 2;
     if (mustExercise) {
       await exercise(server);
       results.push('lobby, Quick Play and Match by Code work');

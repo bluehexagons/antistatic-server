@@ -198,6 +198,7 @@ func main() {
 	flag.IntVar(&stunPort, "stun-port", stunPort, "UDP port for the built-in STUN responder (0 disables; conventional value is 3478)")
 	flag.StringVar(&configPath, "config", configPath, "Optional JSON game profile (defaults to the bundled Antistatic profile)")
 	showLicenses := flag.Bool("licenses", false, "Print the licenses of the server and the code it includes, then exit")
+	checkAddress := flag.String("check", "", "Host a lobby and make matches on the server at this URL, then exit; fails if anything goes wrong")
 	flag.Parse()
 
 	if flag.NArg() > 0 {
@@ -207,6 +208,18 @@ func main() {
 	}
 	if *showLicenses {
 		fmt.Print(licenseText, "\n", thirdPartyNotices)
+		return
+	}
+	if *checkAddress != "" {
+		gameConfig, err := LoadConfig(configPath)
+		if err == nil {
+			err = checkServer(context.Background(), *checkAddress, gameConfig)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Check failed:", err)
+			os.Exit(1)
+		}
+		fmt.Println("Lobbies, Quick Play and Match by Code work")
 		return
 	}
 	if err := validateServerPorts(port, tlsPort, stunPort); err != nil {

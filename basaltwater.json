@@ -17,7 +17,15 @@
         "ANTISTATIC_SECURITY_CANONICAL": "https://{{domain}}/.well-known/security.txt",
         "ANTISTATIC_SECURITY_POLICY": "https://github.com/bluehexagons/antistatic-server/security/policy"
       },
-      "health": "/health"
+      "health": "/health",
+      "release_check": "{{release_dir}}/.basaltwater/bin/antistatic-server -check http://127.0.0.1:{{port}}"
     }
-  ]
+  ],
+  "live_checks": {
+    "official": {
+      "argv": ["node", "scripts/check-deployment.mjs"],
+      "every": "1h",
+      "timeout": 300
+    }
+  }
 }

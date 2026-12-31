@@ -121,6 +121,7 @@ Specifying a port using -tlsport will implicitly enable TLS.
 | `-stun-port`           | 0                           | UDP port for the built-in STUN responder (0 disables; conventional value is 3478)         |
 | `-config`              | built-in Antistatic profile | Optional JSON game profile to overlay on the defaults                                     |
 | `-licenses`            | false                       | Print the licenses of the server and the code it includes, then exit                      |
+| `-check`               | (none)                      | Host a lobby and make matches on the server at this URL, then exit                        |
 
 Boolean flags take no separate value: write `-nohttp` or `-nohttp=false`.
 Flag parsing stops at the first unexpected argument, so the server refuses to
@@ -971,21 +972,34 @@ npm run check:deployment -- --current
 
 `deploy` fetches the configured branch of every instance on `HOST`, builds it
 next to the running server and swaps it in. If the new server cannot bind its
-ports or answer `/health`, Basaltwater puts the previous release back. Data stays
-in place, and the previous release can read what the new one wrote. The restart
-clears lobbies, tickets and code leases, so prefer a quiet hour.
+ports or answer `/health`, or fails its own `-check`, Basaltwater puts the
+previous release back. `-check` hosts a lobby and makes a Quick Play and a Match
+by Code match before players reach the new release. Data stays in place, and the
+previous release can read what the new one wrote. The restart clears lobbies,
+tickets and code leases, so prefer a quiet hour.
+
+On a server built with `--build-on`, the first upgrade after `release_check` or
+other `exec` settings change needs `basaltw patch HOST --build-target-auto`
+instead of `deploy`. After a rejected release, push a fix and add
+`--retry-build-setup` to the same command.
 
 `check:deployment` tests the public addresses: HTTPS, `/health`, `/events`,
-`security.txt` and STUN. After a restart it also hosts a lobby and makes a Quick
-Play and a Match by Code match, using made-up clients that cannot meet real
-players. `--current` fails unless the servers run this checkout's commit, so pull
-the deployed branch first.
+`security.txt` and STUN. After a restart it repeats the lobby and match tests
+through them, using made-up clients that cannot meet real players. `--current`
+fails unless the servers run this checkout's commit, so pull the deployed branch
+first.
 
-The [Deployment workflow](.github/workflows/deployment.yml) runs the check from
-GitHub's network, with the lobby and match tests every time. Start it with
-`gh workflow run deployment.yml`. The repository's Actions policy allows only
-pushes and manual runs, so nothing checks the servers between upgrades unless
-you run one of these.
+The manifest also declares this check in `live_checks` to run every hour. Choose
+a machine that stays on, other than the server, and name this repository once.
+It then reports failures to the notification targets of that machine:
+
+```bash
+basaltw patch AGENT_VM --live-checks https://github.com/bluehexagons/antistatic-server.git
+```
+
+There, `basaltw manifest live-checks --scheduled` shows the last results. See
+Basaltwater's [release and live checks](https://github.com/bluehexagons/basaltwater/blob/main/docs/services/release-and-live-checks.md).
+To check from GitHub's network, run `gh workflow run deployment.yml`.
 
 The check fails 30 days before `security.txt` expires; any deployment renews it.
 After a failed check, add `--exercise` to repeat the lobby and match tests.

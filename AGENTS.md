@@ -21,7 +21,8 @@ the host default; `basaltw node install` installs a missing pin.
 - `go test ./...`: run the narrow Go test loop.
 - `npm run check`: validate the generated protocol package only.
 - `npm run check:deployment`: check the official servers from outside, such
-  as after an upgrade. The Deployment workflow runs it from GitHub on request.
+  as after an upgrade. `live_checks` in `basaltwater.json` lets Basaltwater run
+  it every hour. The Deployment workflow runs it from GitHub on request.
 - `npm run generate`: regenerate declarations after an intentional OpenAPI
   contract change.
 
