@@ -990,11 +990,12 @@ fails unless the servers run this checkout's commit, so pull the deployed branch
 first.
 
 The manifest also declares this check in `live_checks` to run every hour. Choose
-a machine that stays on, other than the server, and name this repository once.
-It then reports failures to the notification targets of that machine:
+a machine that stays on, other than the server, has this repository checked out
+and is logged in to GitHub as its owner. It then runs the checks of all its
+projects and reports failures to its notification targets:
 
 ```bash
-basaltw patch AGENT_VM --live-checks https://github.com/bluehexagons/antistatic-server.git
+basaltw patch AGENT_VM --live-checks
 ```
 
 There, `basaltw manifest live-checks --scheduled` shows the last results. See
