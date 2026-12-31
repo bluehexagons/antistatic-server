@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -454,5 +455,48 @@ func TestAccountMatchHonorsBothDeadlines(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestAccountAPIReusesKeepAliveConnections(t *testing.T) {
+	var newConns atomic.Int32
+	db := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			// Trailing whitespace mirrors json.Encoder output, which stops
+			// json.Decoder before EOF unless the body is drained.
+			_, _ = w.Write([]byte(`{"binding_id":"qg_00000000000000000000000000000001","expires_at":"2100-01-01T00:00:00Z"}` + "\n"))
+		case "/conflict":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"already_used"}` + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	db.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	db.Start()
+	t.Cleanup(db.Close)
+
+	api, err := newAccountAPI(db.URL, "test_relay_credential_for_account_db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+
+	for range 4 {
+		var binding accountBinding
+		if status, _ := api.post(t.Context(), api.redeemInflight, "/ok", map[string]string{"x": "1"}, &binding); status != http.StatusOK {
+			t.Fatalf("/ok status = %d, want 200", status)
+		}
+		if status, _ := api.post(t.Context(), api.redeemInflight, "/conflict", map[string]string{"x": "1"}, &binding); status != http.StatusConflict {
+			t.Fatalf("/conflict status = %d, want 409", status)
+		}
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("opened %d TCP connections across 8 serial account calls, want 1 reused keep-alive connection", got)
 	}
 }

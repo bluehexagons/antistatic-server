@@ -271,6 +271,7 @@ func main() {
 	err = serve(ctx, newHTTPHandler(mux, rl, &lobby.Metrics.traffic), mgr)
 	lobby.Stop()
 	applicationHandler.Close()
+	config.Accounts.Close()
 	if config.Store != nil {
 		config.Store.Close()
 	}

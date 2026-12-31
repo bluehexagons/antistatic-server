@@ -168,6 +168,13 @@ func registerAdminCollection[T any, P recordPointer[T]](admin *adminServer, c ad
 	admin.mux.HandleFunc("GET "+section.Path, func(w http.ResponseWriter, r *http.Request) {
 		page := admin.pageData(r, section)
 		view := page.Query.choose("view", "View", c.defaultView(), adminOption{"summary", "Summary"}, adminOption{"list", "List"})
+		page.Query.readFilter()
+		if view.Value == "list" {
+			page.Query.page()
+		}
+		if page.refused(w) {
+			return
+		}
 		records, ok := read(w, page)
 		if !ok {
 			return
@@ -180,10 +187,6 @@ func registerAdminCollection[T any, P recordPointer[T]](admin *adminServer, c ad
 					List adminRows[T]
 				}{page, view, rows})
 			}
-			return
-		}
-		page.Query.readFilter()
-		if page.refused(w) {
 			return
 		}
 		records = filterRows(records, page.Query.Filter, text, fields)

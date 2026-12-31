@@ -179,14 +179,17 @@ func healthTime(t time.Time) time.Time {
 
 func (m *serverMetrics) recordHTTPError(msg string, status int) {
 	m.httpErrors.Add(1)
-	m.recentMu.Lock()
-	m.recentHTTPErrors = append(m.recentHTTPErrors, recentError{
+	entry := recentError{
 		Time:   healthTime(time.Now()),
 		Code:   normalizeMetricCode(msg),
 		Status: status,
-	})
-	if len(m.recentHTTPErrors) > recentErrorCap {
-		m.recentHTTPErrors = m.recentHTTPErrors[len(m.recentHTTPErrors)-recentErrorCap:]
+	}
+	m.recentMu.Lock()
+	if len(m.recentHTTPErrors) >= recentErrorCap {
+		copy(m.recentHTTPErrors, m.recentHTTPErrors[1:])
+		m.recentHTTPErrors[len(m.recentHTTPErrors)-1] = entry
+	} else {
+		m.recentHTTPErrors = append(m.recentHTTPErrors, entry)
 	}
 	m.recentMu.Unlock()
 }
@@ -197,14 +200,17 @@ func (m *serverMetrics) recordGameError(msg string) {
 
 func (m *serverMetrics) recordGameErrorWithReportID(msg, reportID string) {
 	m.gameErrors.Add(1)
-	m.recentMu.Lock()
-	m.recentGameErrors = append(m.recentGameErrors, recentGameError{
+	entry := recentGameError{
 		Time:     healthTime(time.Now()),
 		Code:     normalizeMetricCode(msg),
 		ReportID: reportID,
-	})
-	if len(m.recentGameErrors) > recentErrorCap {
-		m.recentGameErrors = m.recentGameErrors[len(m.recentGameErrors)-recentErrorCap:]
+	}
+	m.recentMu.Lock()
+	if len(m.recentGameErrors) >= recentErrorCap {
+		copy(m.recentGameErrors, m.recentGameErrors[1:])
+		m.recentGameErrors[len(m.recentGameErrors)-1] = entry
+	} else {
+		m.recentGameErrors = append(m.recentGameErrors, entry)
 	}
 	m.recentMu.Unlock()
 }

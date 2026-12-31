@@ -495,7 +495,9 @@ func (h *lobbyHandler) retireMatchLocked(matchID string, match *Match) {
 // the match went.
 func (h *lobbyHandler) retainForReportsLocked(ticket *MatchmakingTicket) {
 	ticket.scrubForReportRetention()
-	ticket.reportEntry = h.reportTickets.PushBack(ticket)
+	if ticket.reportEntry == nil {
+		ticket.reportEntry = h.reportTickets.PushBack(ticket)
+	}
 }
 
 func (h *lobbyHandler) adjustTagLeaseCountLocked(ownerIP string, delta int) {

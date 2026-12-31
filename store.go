@@ -580,18 +580,34 @@ func (s *reportStore) Close() {
 func readRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection storeCollection, now time.Time, limits storeLimits) ([]T, error) {
 	var records []T
 	var sizes []int
+	start := 0
 	total := int64(0)
+	var zero T
 	err := scanRecordsLocked[T, P](s, collection, now, func(record T, size int) {
 		records = append(records, record)
 		sizes = append(sizes, size)
 		total += int64(size)
-		for len(records) > limits.records || total > limits.bytes {
-			total -= int64(sizes[0])
-			records, sizes = records[1:], sizes[1:]
+		for len(records)-start > limits.records || total > limits.bytes {
+			total -= int64(sizes[start])
+			records[start] = zero
+			start++
+		}
+		if start > 0 && start >= len(records)-start {
+			n := copy(records, records[start:])
+			clear(records[n:])
+			records = records[:n]
+			nSizes := copy(sizes, sizes[start:])
+			sizes = sizes[:nSizes]
+			start = 0
 		}
 	})
 	if err != nil {
 		return nil, err
+	}
+	if start > 0 {
+		n := copy(records, records[start:])
+		clear(records[n:])
+		records = records[:n]
 	}
 	return records, nil
 }
@@ -644,6 +660,7 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 		ahead = nil
 	}
 	cutoff := now.Add(-collectionRetention(collection))
+	futureCutoff := now.Add(storeTimePrecision)
 	for {
 		line, oversized, readErr := readStoreLine(reader)
 		if readErr != nil && readErr != io.EOF {
@@ -657,7 +674,7 @@ func scanRecordsLocked[T any, P recordPointer[T]](s *reportStore, collection sto
 			}
 			switch recordedAt := header.ServerTime; {
 			case recordedAt.IsZero(): // Every stored record has a date.
-			case recordedAt.After(now.Add(storeTimePrecision)):
+			case recordedAt.After(futureCutoff):
 				ahead = append(ahead, sizedRecord{record, len(line)})
 			case recordedAt.Before(cutoff):
 				ahead = nil

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net/http"
 	"slices"
 	"strconv"
@@ -132,7 +133,7 @@ func (admin *adminServer) errors(w http.ResponseWriter, r *http.Request, page ad
 // mostRequested sorts by count, leaving equal counts with the latest first.
 func mostRequested(missing []tallyEntry[missingURL]) []tallyEntry[missingURL] {
 	sorted := slices.Clone(missing)
-	slices.SortStableFunc(sorted, func(a, b tallyEntry[missingURL]) int { return int(b.Count - a.Count) })
+	slices.SortStableFunc(sorted, func(a, b tallyEntry[missingURL]) int { return cmp.Compare(b.Count, a.Count) })
 	return sorted
 }
 
@@ -173,7 +174,7 @@ func (admin *adminServer) routes(w http.ResponseWriter, r *http.Request, page ad
 		})
 	}
 	if order.Value == "errors" {
-		slices.SortStableFunc(routes, func(a, b adminRoute) int { return int(b.Errors() - a.Errors()) })
+		slices.SortStableFunc(routes, func(a, b adminRoute) int { return cmp.Compare(b.Errors(), a.Errors()) })
 	}
 	list, ok := listPage(w, r, page, routes, func(route adminRoute) []string {
 		return []string{route.Method + " " + route.Route}

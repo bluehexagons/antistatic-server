@@ -85,7 +85,13 @@ func (h *lobbyHandler) queueSummaries(now time.Time) []adminQueue {
 		list = append(list, *queue)
 	}
 	slices.SortFunc(list, func(a, b adminQueue) int {
-		return cmp.Or(b.Waiting-a.Waiting, b.lastActive.Compare(a.lastActive), strings.Compare(a.Name, b.Name))
+		return cmp.Or(
+			cmp.Compare(b.Waiting, a.Waiting),
+			b.lastActive.Compare(a.lastActive),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.ClientVersion, b.ClientVersion),
+			cmp.Compare(a.PeerVersion, b.PeerVersion),
+		)
 	})
 	return list
 }

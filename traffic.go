@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"container/list"
 	"net/http"
 	"slices"
@@ -392,10 +393,11 @@ func (t *httpTraffic) snapshot(now time.Time) trafficSnapshot {
 		})
 	}
 	slices.SortFunc(snapshot.Routes, func(a, b routeSummary) int {
-		if a.Requests != b.Requests {
-			return int(b.Requests - a.Requests)
-		}
-		return strings.Compare(a.Route+" "+a.Method, b.Route+" "+b.Method)
+		return cmp.Or(
+			cmp.Compare(b.Requests, a.Requests),
+			cmp.Compare(a.Route, b.Route),
+			cmp.Compare(a.Method, b.Method),
+		)
 	})
 	return snapshot
 }

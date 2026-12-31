@@ -93,7 +93,7 @@ func eventsHandler(definitions []QueueEventConfig) http.HandlerFunc {
 			}
 			maxAge = min(maxAge, change.Sub(now))
 		}
-		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", maxAge/time.Second))
+		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", max(0, maxAge/time.Second)))
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(eventsResponse{Events: events})
 	}

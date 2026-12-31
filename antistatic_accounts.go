@@ -18,7 +18,12 @@ import (
 	"time"
 )
 
-const accountMatchmakingQueue = "account-quickplay"
+const (
+	accountMatchmakingQueue  = "account-quickplay"
+	accountRedeemConcurrency = 8
+	accountMatchConcurrency  = 8
+	accountMaxReplyBytes     = 8 << 10
+)
 
 // An outage fails every search, so failures share one log message per interval.
 const accountFailureLogInterval = time.Minute
@@ -57,15 +62,24 @@ func newAccountAPI(origin, token string) (*accountAPI, error) {
 		!accountRelayTokenPattern.MatchString(token) {
 		return nil, errors.New("configure ANTISTATIC_ACCOUNT_API_ORIGIN as an HTTPS origin (HTTP only on loopback) and ANTISTATIC_RELAY_TOKEN as 32 to 128 base64url characters")
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = accountRedeemConcurrency + accountMatchConcurrency
 	return &accountAPI{
 		origin: parsed.Scheme + "://" + parsed.Host, token: token,
 		client: &http.Client{
 			Timeout:       3 * time.Second,
+			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		redeemInflight: make(chan struct{}, 8),
-		matchInflight:  make(chan struct{}, 8),
+		redeemInflight: make(chan struct{}, accountRedeemConcurrency),
+		matchInflight:  make(chan struct{}, accountMatchConcurrency),
 	}, nil
+}
+
+func (a *accountAPI) Close() {
+	if a != nil && a.client != nil {
+		a.client.CloseIdleConnections()
+	}
 }
 
 // accountReply is a successful response from the account service.
@@ -147,10 +161,14 @@ func (a *accountAPI) post(ctx context.Context, slots chan struct{}, path string,
 		a.logFailure(path, err)
 		return http.StatusServiceUnavailable, 0
 	}
-	defer resp.Body.Close()
+	defer func() {
+		// Drain short trailing bytes so HTTP keep-alive connections can be reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, accountMaxReplyBytes))
+		_ = resp.Body.Close()
+	}()
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(reply); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, accountMaxReplyBytes)).Decode(reply); err != nil {
 			a.logFailure(path, fmt.Errorf("unreadable reply: %w", err))
 			return http.StatusServiceUnavailable, 0
 		}
