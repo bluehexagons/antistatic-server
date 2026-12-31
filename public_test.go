@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -37,12 +40,20 @@ func TestPublicRoutes(t *testing.T) {
 			if get.Header().Get("X-Robots-Tag") != "noindex, nofollow" || get.Header().Get("Cache-Control") != "no-cache" {
 				t.Fatalf("missing indexing or cache headers: %v", get.Header())
 			}
+			if route.path == "/" {
+				const links = `</health>; rel="status"; type="application/json", </health.html>; rel="status"; type="text/html"`
+				if get.Header().Get("Link") != links || !strings.Contains(strings.Join(get.Header().Values("Access-Control-Expose-Headers"), ","), "Link") {
+					t.Fatalf("missing public status links: %v", get.Header())
+				}
+			} else if get.Header().Get("Link") != "" {
+				t.Errorf("unexpected discovery links on %s", route.path)
+			}
 			if route.path == "/robots.txt" && get.Body.String() != "User-agent: *\nDisallow: /\nAllow: /$\n" {
 				t.Fatalf("robots.txt must allow reading noindex at the root while disallowing service paths: %q", get.Body.String())
 			}
 			head := httptest.NewRecorder()
 			handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, route.path, nil))
-			if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != strconv.Itoa(get.Body.Len()) {
+			if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != strconv.Itoa(get.Body.Len()) || head.Header().Get("Link") != get.Header().Get("Link") {
 				t.Fatalf("HEAD %s = %d, length %q, body length %d", route.path, head.Code, head.Header().Get("Content-Length"), head.Body.Len())
 			}
 			repeat := httptest.NewRequest(http.MethodGet, route.path, nil)
@@ -112,7 +123,7 @@ func TestSecurityTextConfiguration(t *testing.T) {
 		"https://example.com/security",
 		"https://example.com/security?team=Server%20security",
 	} {
-		config, err := parseSecurityTextConfig(contact, future)
+		config, err := parseSecurityTextConfig(contact, future, "", "")
 		if err != nil || config.Contact != contact || config.Expires.IsZero() {
 			t.Fatalf("valid security configuration = %#v, %v", config, err)
 		}
@@ -130,11 +141,11 @@ func TestSecurityTextConfiguration(t *testing.T) {
 		{"mailto:security@example.com\nPolicy: https://example.com", future},
 		{"https://example.com/" + strings.Repeat("a", 2048), future},
 	} {
-		if _, err := parseSecurityTextConfig(test.contact, test.expires); err == nil {
+		if _, err := parseSecurityTextConfig(test.contact, test.expires, "", ""); err == nil {
 			t.Errorf("invalid security configuration accepted: %#v", test)
 		}
 	}
-	if _, err := parseSecurityTextConfig("", ""); err != nil {
+	if _, err := parseSecurityTextConfig("", "", "", ""); err != nil {
 		t.Fatalf("disabled security configuration rejected: %v", err)
 	}
 	t.Setenv("ANTISTATIC_SECURITY_CONTACT", "https://example.com/security")
@@ -158,7 +169,7 @@ func TestSecurityTextRoutes(t *testing.T) {
 	canonical := "https://example.com/.well-known/security.txt"
 	get := httptest.NewRecorder()
 	app.ServeHTTP(get, httptest.NewRequest(http.MethodGet, canonical, nil))
-	want := "Contact: mailto:security@example.com\nExpires: " + config.Expires.Format(time.RFC3339) + "\n"
+	want := "Contact: mailto:security@example.com\nExpires: " + config.Expires.Format(time.RFC3339) + "\nPreferred-Languages: en\n"
 	if get.Code != http.StatusOK || get.Body.String() != want || get.Header().Get("Content-Type") != "text/plain; charset=utf-8" || get.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("security.txt = %d, %v, %q", get.Code, get.Header(), get.Body.String())
 	}
@@ -276,4 +287,88 @@ func TestSecurityTextBehindTrustedHTTPSProxy(t *testing.T) {
 			t.Fatalf("remote=%s proto=%s status=%d, want %d", test.remote, test.proto, recorder.Code, test.want)
 		}
 	}
+}
+
+func TestDeploymentSecurityText(t *testing.T) {
+	raw, err := os.ReadFile("basaltwater.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Components []struct {
+			Build string
+			Env   map[string]string `json:"runtime_env"`
+		}
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	service := manifest.Components[0]
+	if !strings.Contains(service.Build, "-X main.securityBuildTime=") {
+		t.Fatal("deployment build must stamp its timestamp")
+	}
+	for key, value := range service.Env {
+		if strings.HasPrefix(key, "ANTISTATIC_SECURITY_") {
+			t.Setenv(key, strings.ReplaceAll(value, "{{domain}}", "beta.example.com"))
+		}
+	}
+	t.Setenv("ANTISTATIC_DATA_DIR", "")
+	t.Setenv("ANTISTATIC_ADMIN_USERNAME", "")
+	t.Setenv("ANTISTATIC_ADMIN_PASSWORD", "")
+	old := securityBuildTime
+	t.Cleanup(func() { securityBuildTime = old })
+	securityBuildTime = ""
+	if _, err := applicationConfigFromEnv(DefaultConfig()); err == nil {
+		t.Fatal("unstamped binary accepted automatic expiry")
+	}
+	built := time.Now().UTC().Truncate(time.Second).Add(-24 * time.Hour)
+	securityBuildTime = built.Format(time.RFC3339)
+	config, err := applicationConfigFromEnv(DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Contact: mailto:security@antistaticgame.com\nExpires: " + built.Add(180*24*time.Hour).Format(time.RFC3339) +
+		"\nCanonical: https://beta.example.com/.well-known/security.txt\nPolicy: https://github.com/bluehexagons/antistatic-server/security/policy\nPreferred-Languages: en\n"
+	rec := httptest.NewRecorder()
+	config.Security.serveHTTP(rec, httptest.NewRequest("GET", "https://unrelated.example/.well-known/security.txt", nil))
+	if rec.Code != 200 || rec.Body.String() != want {
+		t.Fatalf("security.txt = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurityTextURLs(t *testing.T) {
+	const contact, expiry = "mailto:security@example.com", "2030-06-01T00:00:00Z"
+	for _, bad := range []string{"http://example.com", "https://name@example.com", "mailto:security@example.com", "https://example.com/\nContact: other", "https://example.com/?q=%zz"} {
+		if _, err := parseSecurityTextConfig(contact, expiry, "", bad); err == nil {
+			t.Errorf("accepted policy %q", bad)
+		}
+	}
+	for _, bad := range []string{"http://example.com/.well-known/security.txt", "https://example.com/security.txt", "https://example.com/.well-known/security.txt?q", "https://example.com/.well-known/security.txt#part"} {
+		if _, err := parseSecurityTextConfig(contact, expiry, bad, ""); err == nil {
+			t.Errorf("accepted canonical %q", bad)
+		}
+	}
+	if _, err := parseSecurityTextConfig("", "", "", "https://example.com/policy"); err == nil {
+		t.Error("accepted a policy without a contact")
+	}
+}
+
+func TestSecurityTextExpiryWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureLog(t)
+		config := securityTextConfig{Contact: "mailto:security@example.com", Expires: time.Now().Add(31 * 24 * time.Hour)}
+		timer := config.warnBeforeExpiry(time.Now())
+		if timer == nil {
+			t.Fatal("missing scheduled warning")
+		}
+		defer timer.Stop()
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if len(logs.records) != 1 || logs.records[0].Level != "WARN" {
+			t.Fatalf("expected a warning at 30 days: %v", logs.records)
+		}
+		if config.warnBeforeExpiry(time.Now()) != nil || len(logs.records) != 2 {
+			t.Fatal("expected an immediate warning on restart")
+		}
+	})
 }

@@ -178,22 +178,28 @@ report for being full.
 | `ANTISTATIC_ACCOUNT_API_ORIGIN` | HTTPS origin of the API behind [account-backed quick play](#account-backed-quick-play). Must be set with the token. |
 | `ANTISTATIC_RELAY_TOKEN`        | Secret shared with that API, 32 to 128 base64url characters. Must be set with the origin.                           |
 | `ANTISTATIC_SECURITY_CONTACT`   | Security disclosure contact as a `mailto:` address or HTTPS URL. Must be set with an expiry.                        |
-| `ANTISTATIC_SECURITY_EXPIRES`   | RFC 3339 expiry for `security.txt`, such as `2027-04-01T00:00:00Z`. Must be set with a contact.                     |
+| `ANTISTATIC_SECURITY_EXPIRES`   | RFC 3339 timestamp or `build+180d` for a timestamped build. Must be set with a contact.                             |
+| `ANTISTATIC_SECURITY_CANONICAL` | Optional HTTPS URL of this host's `/.well-known/security.txt`.                                                      |
+| `ANTISTATIC_SECURITY_POLICY`    | Optional HTTPS URL of the vulnerability disclosure policy.                                                          |
 
 If exactly one admin credential is set, startup fails. If both are unset, admin
 routes are not registered and return 404. Admin pages can still be enabled when
 the data directory is unset; report collections then show storage as unavailable.
 
-Security disclosure is opt-in deployment configuration. With both security
-variables unset, `/security.txt` and `/.well-known/security.txt` return 404.
-When enabled, the canonical file contains `Contact` and `Expires` fields, and
-the legacy root path redirects to `/.well-known/security.txt`. Both require
-HTTPS, including the existing trusted-proxy TLS checks. Invalid contacts,
-malformed dates, and missing paired values fail startup. Choose an expiry less
-than a year ahead and renew the configuration and restart before it expires.
-Once expired, both paths return 404, and each start logs a warning. Responses
-are not cached, so a cached document or redirect cannot outlive its configured
-expiry.
+Security disclosure is opt-in. Leave all four security variables unset to return
+404 on both paths. With a contact and expiry, `/.well-known/security.txt` lists
+the contact, expiry, English as the preferred language and any configured URLs.
+The legacy `/security.txt` path redirects there. Both require HTTPS, including
+the trusted-proxy checks below. Neither response is cached. Invalid settings
+or a missing contact or expiry prevent startup.
+
+The [official manifest](basaltwater.json) stamps the UTC build time into the
+binary with `-X main.securityBuildTime` and sets expiry 180 days later.
+Rebuilding renews the file. Restarting or rolling back keeps the original
+expiry. Verify the mailbox and [policy](SECURITY.md) before redeployment.
+For an unstamped binary, set an explicit date less than a year ahead.
+The server logs a warning 30 days before expiry or at startup inside that
+window. After expiry both paths return 404 and startup logs a warning.
 
 ### Examples
 
@@ -239,6 +245,10 @@ malformed or conflicting forwarding headers are rejected even on `/health`.
 On HTTPS-only routes, a trusted proxy must also supply exactly one
 `X-Forwarded-Proto: https` header, even when it connects to the server over
 TLS. The header must describe the client connection.
+
+HTTPS responses set `Strict-Transport-Security: max-age=31536000` for this
+host. If the proxy sets its own policy, replace the upstream header so the
+client receives exactly one. Use a dedicated hostname for HTTPS.
 
 For example, when nginx runs on the same host and proxies to the Go server over loopback, use `-trust-proxy -trusted-proxy-cidrs 127.0.0.1/32`.
 If nginx connects over IPv6 loopback, include `::1/128` as well.
@@ -290,7 +300,9 @@ validation or handler generation to the server.
 | `POST`        | `/api/v1/metrics/gameplay`             | Submit a coarse gameplay sample                                                        |
 | `POST`        | `/api/v1/metrics/performance`          | Submit a coarse performance sample                                                     |
 
-The landing page does not link to operational pages. Service responses carry
+The landing page advertises `/health` and `/health.html` in the HTTP `Link`
+header with the `status` relation. Its HTML keeps the focus on the game.
+Service responses carry
 `X-Robots-Tag: noindex, nofollow`; the landing page also includes the matching
 robots meta tag. `/robots.txt` disallows service crawling except the exact root
 page, so crawlers can read its noindex directive. These are voluntary crawler

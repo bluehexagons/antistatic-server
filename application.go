@@ -63,7 +63,10 @@ func applicationConfigFromEnv(game Config) (applicationConfig, error) {
 	if err := config.validateAdminCredentials(); err != nil {
 		return applicationConfig{}, err
 	}
-	security, err := parseSecurityTextConfig(os.Getenv("ANTISTATIC_SECURITY_CONTACT"), os.Getenv("ANTISTATIC_SECURITY_EXPIRES"))
+	security, err := parseSecurityTextConfig(
+		os.Getenv("ANTISTATIC_SECURITY_CONTACT"), os.Getenv("ANTISTATIC_SECURITY_EXPIRES"),
+		os.Getenv("ANTISTATIC_SECURITY_CANONICAL"), os.Getenv("ANTISTATIC_SECURITY_POLICY"),
+	)
 	if err != nil {
 		return applicationConfig{}, err
 	}
@@ -108,7 +111,7 @@ func newApplicationHandler(config applicationConfig, lobby *lobbyHandler) (*appl
 	api := reportAPI{store: config.Store, limiter: reportLimiter, config: config.Game}
 	mux := http.NewServeMux()
 	registerAntistaticPublicRoutes(mux)
-	mux.HandleFunc("/.well-known/security.txt", config.Security.serveHTTP)
+	mux.HandleFunc(securityTextPath, config.Security.serveHTTP)
 	mux.HandleFunc("/security.txt", config.Security.serveHTTP)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { serveHealth(lobby, w, r) })
 	mux.HandleFunc("/health.html", func(w http.ResponseWriter, r *http.Request) { serveHealthHTML(lobby, w, r) })

@@ -6,14 +6,16 @@
       "name": "server",
       "type": "service",
       "domain": "{{domain}}",
-      "build": "mkdir -p .basaltwater/bin && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w -X main.buildVersion=$(git describe --tags --always --match 'v[0-9]*')\" -o .basaltwater/bin/antistatic-server .",
+      "build": "mkdir -p .basaltwater/bin && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w -X main.securityBuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.buildVersion=$(git describe --tags --always --match 'v[0-9]*')\" -o .basaltwater/bin/antistatic-server .",
       "exec": "{{release_dir}}/.basaltwater/bin/antistatic-server -host 127.0.0.1 -port {{port}} -trust-proxy -trusted-proxy-cidrs 127.0.0.1/32,::1/128 -stun-port {{udp_3478}}",
       "port": "auto",
       "public_udp": [{ "port": 3478, "hostname": "stun.antistaticgame.com" }],
       "runtime_env": {
         "ANTISTATIC_DATA_DIR": "{{data_dir}}",
         "ANTISTATIC_SECURITY_CONTACT": "mailto:security@antistaticgame.com",
-        "ANTISTATIC_SECURITY_EXPIRES": "2027-12-01T00:00:00Z"
+        "ANTISTATIC_SECURITY_EXPIRES": "build+180d",
+        "ANTISTATIC_SECURITY_CANONICAL": "https://{{domain}}/.well-known/security.txt",
+        "ANTISTATIC_SECURITY_POLICY": "https://github.com/bluehexagons/antistatic-server/security/policy"
       },
       "health": "/health"
     }

@@ -569,3 +569,42 @@ func TestAcmeHTTPHandlerRejectsUntrustedHostRedirect(t *testing.T) {
 		t.Fatalf("trusted host redirect = %d %q", okRec.Code, okRec.Header().Get("Location"))
 	}
 }
+
+func TestStrictTransportSecurity(t *testing.T) {
+	oldTrust, oldRanges := trustProxy, trustedProxyRanges
+	t.Cleanup(func() { trustProxy, trustedProxyRanges = oldTrust, oldRanges })
+	trustProxy = true
+	if err := setTrustedProxyCIDRs("127.0.0.1/32"); err != nil {
+		t.Fatal(err)
+	}
+	app, err := newApplicationHandler(applicationConfig{AdminUsername: "user", AdminPassword: "password"}, newTestLobbyHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	handler := securityHeaders(app)
+	for _, tc := range []struct {
+		url, remote string
+		proto       []string
+		want        bool
+	}{
+		{"https://example.com/", "192.0.2.1:42", nil, true},
+		{"https://example.com/admin/", "192.0.2.1:42", nil, true},
+		{"https://example.com/missing", "192.0.2.1:42", nil, true},
+		{"http://example.com/", "192.0.2.1:42", []string{"https"}, false},
+		{"http://example.com/health", "127.0.0.1:42", []string{"https"}, true},
+		{"https://example.com/", "127.0.0.1:42", []string{"http"}, false},
+		{"https://example.com/", "127.0.0.1:42", []string{"https", "http"}, false},
+		{"https://example.com/", "127.0.0.1:42", nil, false},
+	} {
+		req := httptest.NewRequest("GET", tc.url, nil)
+		req.RemoteAddr = tc.remote
+		req.Header["X-Forwarded-Proto"] = tc.proto
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		values := rec.Header().Values("Strict-Transport-Security")
+		if tc.want && (len(values) != 1 || values[0] != "max-age=31536000") || !tc.want && len(values) != 0 {
+			t.Errorf("%+v: HSTS = %q", tc, values)
+		}
+	}
+}

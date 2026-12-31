@@ -122,6 +122,10 @@ func securityHeaders(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 			w.Header().Set("Access-Control-Max-Age", "3600")
 		}
+		// A server operator may not control other hosts below this one.
+		if requestIsHTTPS(r) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")

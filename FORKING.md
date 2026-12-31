@@ -79,8 +79,9 @@ new client and server together.
 
 The official [deployment manifest](basaltwater.json) publishes Antistatic's
 security contact at `/.well-known/security.txt`. Before deploying your own
-service, replace `ANTISTATIC_SECURITY_CONTACT` and `ANTISTATIC_SECURITY_EXPIRES`
-with your reporting address and expiry, or remove both to disable the file.
+service, set your own contact and policy URL, check the canonical hostname
+and choose an expiry. Remove all four `ANTISTATIC_SECURITY_*` entries to
+disable the file. Update [SECURITY.md](SECURITY.md) for your project.
 
 Search the client for the server URL, `compatibility_id`, matchmaking metadata,
 outcome vocabulary, and telemetry calls. Keep the shared wire objects in

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -41,55 +42,108 @@ func staticPublicHandler(contentType string, content []byte) http.HandlerFunc {
 // routes out of the crawl. A blanket disallow would hide that directive too.
 var robotsHandler = staticPublicHandler("text/plain; charset=utf-8", []byte("User-agent: *\nDisallow: /\nAllow: /$\n"))
 
-// Security contact details belong to the operator, rather than the game profile.
+// Deployment builds stamp this once. Restarting an old binary must never
+// renew a stale contact.
+var securityBuildTime string
+
+const securityTextPath = "/.well-known/security.txt"
+
 type securityTextConfig struct {
-	Contact string
-	Expires time.Time
+	Contact   string
+	Expires   time.Time
+	Canonical string
+	Policy    string
 }
 
-func parseSecurityTextConfig(contact, expires string) (securityTextConfig, error) {
-	config := securityTextConfig{Contact: strings.TrimSpace(contact)}
-	if strings.TrimSpace(expires) != "" {
-		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(expires))
+func parseSecurityTextConfig(contact, expires, canonical, policy string) (securityTextConfig, error) {
+	config := securityTextConfig{
+		Contact:   strings.TrimSpace(contact),
+		Canonical: strings.TrimSpace(canonical),
+		Policy:    strings.TrimSpace(policy),
+	}
+	expires = strings.TrimSpace(expires)
+	switch expires {
+	case "":
+	case "build+180d":
+		built, err := time.Parse(time.RFC3339, securityBuildTime)
 		if err != nil {
-			return config, errors.New("ANTISTATIC_SECURITY_EXPIRES must be an RFC 3339 timestamp")
+			return config, errors.New("ANTISTATIC_SECURITY_EXPIRES=build+180d requires a build stamped with main.securityBuildTime")
+		}
+		config.Expires = built.UTC().Add(180 * 24 * time.Hour)
+	default:
+		parsed, err := time.Parse(time.RFC3339, expires)
+		if err != nil {
+			return config, errors.New("ANTISTATIC_SECURITY_EXPIRES must be an RFC 3339 timestamp or build+180d")
 		}
 		config.Expires = parsed.UTC()
 	}
 	return config, config.validate()
 }
 
+// Only a single URI can appear on each line of security.txt.
+func securityURI(raw string) *url.URL {
+	if len(raw) > 2048 || strings.IndexFunc(raw, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return nil
+	}
+	if _, err = url.QueryUnescape(u.RawQuery); err != nil {
+		return nil
+	}
+	if u.Scheme == "https" && u.Hostname() != "" {
+		return u
+	}
+	if u.Scheme == "mailto" && u.Fragment == "" {
+		address, err := url.PathUnescape(u.Opaque)
+		if parsed, parseErr := mail.ParseAddress(address); err == nil && parseErr == nil && parsed.Address == address {
+			return u
+		}
+	}
+	return nil
+}
+
 func (config securityTextConfig) validate() error {
-	if config.Contact == "" && config.Expires.IsZero() {
+	if config == (securityTextConfig{}) {
 		return nil
 	}
 	if config.Contact == "" || config.Expires.IsZero() {
 		return errors.New("ANTISTATIC_SECURITY_CONTACT and ANTISTATIC_SECURITY_EXPIRES must both be configured")
 	}
-	if len(config.Contact) > 2048 || strings.IndexFunc(config.Contact, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}) >= 0 {
-		return errors.New("ANTISTATIC_SECURITY_CONTACT must be a single URI of at most 2048 bytes")
+	if securityURI(config.Contact) == nil {
+		return errors.New("ANTISTATIC_SECURITY_CONTACT must be an HTTPS contact URL or mailto address")
 	}
-	contact, err := url.ParseRequestURI(config.Contact)
-	if err == nil {
-		// ParseRequestURI leaves RawQuery escapes unchecked.
-		_, err = url.QueryUnescape(contact.RawQuery)
-	}
-	if err == nil {
-		switch contact.Scheme {
-		case "https":
-			if contact.Hostname() != "" && contact.User == nil {
-				return nil
-			}
-		case "mailto":
-			address, decodeErr := url.PathUnescape(contact.Opaque)
-			if parsed, parseErr := mail.ParseAddress(address); decodeErr == nil && parseErr == nil && parsed.Address == address {
-				return nil
-			}
+	if config.Canonical != "" {
+		u := securityURI(config.Canonical)
+		if u == nil || u.Scheme != "https" || u.EscapedPath() != securityTextPath || u.ForceQuery || u.RawQuery != "" || strings.Contains(config.Canonical, "#") {
+			return errors.New("ANTISTATIC_SECURITY_CANONICAL must be an HTTPS URL ending in " + securityTextPath)
 		}
 	}
-	return errors.New("ANTISTATIC_SECURITY_CONTACT must be an HTTPS contact URL or mailto address")
+	if config.Policy != "" {
+		if u := securityURI(config.Policy); u == nil || u.Scheme != "https" {
+			return errors.New("ANTISTATIC_SECURITY_POLICY must be an HTTPS URL")
+		}
+	}
+	return nil
+}
+
+// Warn once even if the server stays up for the entire validity period.
+func (config securityTextConfig) warnBeforeExpiry(now time.Time) *time.Timer {
+	if config.Contact == "" || config.expired(now) {
+		return nil
+	}
+	warn := func() {
+		slog.Warn("security.txt expires within 30 days; verify the contact and renew the deployment", "expires", config.Expires)
+	}
+	delay := config.Expires.Sub(now) - 30*24*time.Hour
+	if delay <= 0 {
+		warn()
+		return nil
+	}
+	return time.AfterFunc(delay, warn)
 }
 
 // expired reports whether the operator let a configured date pass. That only
@@ -114,10 +168,17 @@ func (config securityTextConfig) serveHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if r.URL.Path == "/security.txt" {
-		http.Redirect(w, r, "/.well-known/security.txt", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, securityTextPath, http.StatusTemporaryRedirect)
 		return
 	}
 	content := fmt.Sprintf("Contact: %s\nExpires: %s\n", config.Contact, config.Expires.UTC().Format(time.RFC3339))
+	if config.Canonical != "" {
+		content += "Canonical: " + config.Canonical + "\n"
+	}
+	if config.Policy != "" {
+		content += "Policy: " + config.Policy + "\n"
+	}
+	content += "Preferred-Languages: en\n"
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 	if r.Method == http.MethodGet {

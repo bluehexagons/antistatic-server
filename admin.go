@@ -140,7 +140,6 @@ func (admin *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Admin requires HTTPS", http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	// A Basic challenge at /admin would scope credential reuse to / (RFC 7617 §2.2).
 	if r.URL.Path == "/admin" {
 		if publicReadMethod(w, r) {

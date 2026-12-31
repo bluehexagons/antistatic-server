@@ -221,6 +221,9 @@ func main() {
 		slog.Error("Invalid application configuration", "error", err)
 		os.Exit(2)
 	}
+	if timer := config.Security.warnBeforeExpiry(time.Now()); timer != nil {
+		defer timer.Stop()
+	}
 	config.Log = history
 	lobby := newLobbyHandler(gameConfig)
 	applicationHandler, err := newApplicationHandler(config, lobby)
